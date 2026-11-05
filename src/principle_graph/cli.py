@@ -54,12 +54,18 @@ def check_connection(settings: Settings) -> int:
     return 0
 
 
+def schema_statements(text: str) -> list[str]:
+    """Split schema DDL into statements, ignoring ``//`` comment lines.
+
+    Comments are stripped before splitting so a ``;`` inside a comment cannot
+    cut a statement in half.
+    """
+    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("//"))
+    return [statement.strip() for statement in code.split(";") if statement.strip()]
+
+
 def apply_schema(settings: Settings) -> int:
-    statements = []
-    for raw in _SCHEMA.read_text().split(";"):
-        statement = "\n".join(line for line in raw.splitlines() if not line.lstrip().startswith("//")).strip()
-        if statement:
-            statements.append(statement)
+    statements = schema_statements(_SCHEMA.read_text())
     try:
         driver = _driver(settings)
         try:
