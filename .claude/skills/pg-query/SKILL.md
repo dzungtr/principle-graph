@@ -1,10 +1,10 @@
 ---
-name: pg-direction
-description: Consult the second brain (Principle Graph, via the pg CLI) for direction before researching a topic - what it already holds, which leads to follow and what is missing - then combine that with model knowledge. Written so a low-tier model can follow it. Use before research or an open question, or when the user runs /pg-direction.
+name: pg-query
+description: Consult the second brain (Principle Graph, via the pg CLI) for direction before researching a topic - what it already holds, which leads to follow and what is missing - then combine that with model knowledge. Written so a low-tier model can follow it. Use before research or an open question, or when the user runs /pg-query.
 argument-hint: "<topic> [--top-k N] [--depth N]"
 ---
 
-# pg-direction
+# pg-query
 
 The graph is a second brain: it gives **direction**, not the final answer. Use it
 to decide what to research, then add your own knowledge. A thin or empty result
@@ -35,7 +35,7 @@ Run once, from the repo root:
 
 ```sh
 set -a; . ./.env; set +a
-python3 .claude/skills/pg-direction/pgwalk.py gather "<term 1>" "<term 2>" "<term 3>" --top-k <TOP_K> --depth <DEPTH>
+python3 .claude/skills/pg-query/pgwalk.py gather "<term 1>" "<term 2>" "<term 3>" --top-k <TOP_K> --depth <DEPTH>
 ```
 
 If it fails, run `pg check`, report the error and stop. Neo4j and Ollama must be
