@@ -18,7 +18,7 @@ python3.12 -m venv .venv
 python -m pip install -e .
 ```
 
-The package installs the `pg` command and its Neo4j and PyMuPDF dependencies.
+The package installs the `pg` command and its Neo4j and pypdfium2 dependencies.
 
 ## Start Neo4j
 

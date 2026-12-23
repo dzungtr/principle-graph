@@ -311,12 +311,12 @@ def test_pdf_and_markdown_dispatch_by_extension(tmp_path):
     assert md_result.stats.chunks_sequential
     # PDF path: write a fake PDF with .pdf extension; load_source routes it via chunk_pdf
     pdf_path = tmp_path / "doc.pdf"
-    pdf_path.write_bytes(b"%PDF-fake")  # chunk_pdf will call fitz; failure surfaces as RuntimeError
+    pdf_path.write_bytes(b"%PDF-fake")  # chunk_pdf will call pypdfium2; failure surfaces as RuntimeError
     orch_pdf, _, _pdf_path = _orchestrator_for(InMemoryGraph(), _markdown_source(), filename=str(pdf_path))
     try:
         orch_pdf.run(pdf_path)
     except RuntimeError:
-        # chunk_pdf wraps ImportError; pymupdf may raise FileDataError on bad data.
+        # chunk_pdf wraps ImportError; pypdfium2 may raise PdfiumError on bad data.
         # Either is acceptable: the routing was by extension, not content.
         pass
     except Exception as exc:

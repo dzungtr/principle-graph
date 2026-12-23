@@ -57,7 +57,7 @@
               ps: with ps; [
                 mcp
                 neo4j
-                pymupdf
+                pypdfium2
                 pytest
               ]
             ))

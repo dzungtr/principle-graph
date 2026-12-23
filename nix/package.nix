@@ -36,7 +36,7 @@ python312Packages.buildPythonApplication rec {
   build-system = [ python312Packages.setuptools ];
   dependencies = [
     neo4j
-    python312Packages.pymupdf
+    python312Packages.pypdfium2
     python312Packages.pyyaml
     python312Packages.mcp
   ];

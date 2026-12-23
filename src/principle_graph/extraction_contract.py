@@ -253,13 +253,19 @@ def chunk_pdf_pages(pages: list[str], source_id: str = "pdf") -> list[Chunk]:
 
 
 def chunk_pdf(source: str, source_id: str = "pdf") -> list[Chunk]:
-    """Extract and chunk a PDF file using PyMuPDF (``fitz``)."""
+    """Extract and chunk a PDF file using pypdfium2."""
     try:
-        import fitz
+        import pypdfium2
     except ImportError as exc:  # pragma: no cover - dependency is declared
-        raise RuntimeError("PDF chunking requires PyMuPDF") from exc
-    document = fitz.open(source)
+        raise RuntimeError("PDF chunking requires pypdfium2") from exc
+    document = pypdfium2.PdfDocument(source)
     try:
-        return chunk_pdf_pages([page.get_text("text") for page in document], source_id)
+        return chunk_pdf_pages([_page_text(page) for page in document], source_id)
     finally:
         document.close()
+
+
+def _page_text(page) -> str:
+    text = page.get_textpage().get_text_bounded()
+    # PDFium ends lines with CRLF and marks a line-end hyphen with U+0002.
+    return text.replace("\r\n", "\n").replace("\x02", "-\n")
