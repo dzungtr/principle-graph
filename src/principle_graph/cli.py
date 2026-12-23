@@ -2,43 +2,28 @@
 from __future__ import annotations
 
 import argparse
-import importlib.resources
 import inspect
 import json
-import os
 import sys
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+from . import runtime, schema
 from .config import Settings
-from .extraction import SequentialExtractor, read_publication_date
 from .extraction_contract import publication_date
 from .factcheck import fact_check_notice, fact_check_rows
-from .label_registry import (
-    default_entity_registry_path,
-    default_registry_path,
-    ensure_working_registry,
-    load_label_registry,
-    resolve_relation_registry_path,
-)
+from .label_registry import default_registry_path, ensure_working_registry
 from .ledger import resolve_repeat_mode
-from .llm_gateway import OpenAICompatibleMessagesClient
-from .neo4j import Neo4jEntityStore, Neo4jGraphWriter, load_existing_edges
+from .neo4j import Neo4jGraphWriter
 from .novelty import NoveltyFilter
 from .orchestrator import IngestOrchestrator
-from .resolution import StagedStore
-from .scan import SourceScanner
-
-# Schema DDL ships as package data so it resolves in any install layout
-# (repo checkout, wheel, or the nix-built application in /nix/store).
-_SCHEMA = importlib.resources.files(__package__).joinpath("data", "neo4j-schema.cypher")
+from .schema import PreflightError
 
 
 def _driver(settings: Settings):
-    from neo4j import GraphDatabase
-    return GraphDatabase.driver(settings.uri, auth=(settings.user, settings.password))
+    return runtime.connect(settings)
 
 
 def check_connection(settings: Settings) -> int:
@@ -58,17 +43,11 @@ def check_connection(settings: Settings) -> int:
 
 
 def apply_schema(settings: Settings) -> int:
-    statements = []
-    for raw in _SCHEMA.read_text().split(";"):
-        statement = "\n".join(line for line in raw.splitlines() if not line.lstrip().startswith("//")).strip()
-        if statement:
-            statements.append(statement)
+    statements = schema.schema_statements()
     try:
         driver = _driver(settings)
         try:
-            with driver.session(database=settings.database) as session:
-                for statement in statements:
-                    session.run(statement).consume()
+            schema.apply_schema(driver, settings.database, statements)
         finally:
             driver.close()
     except Exception as error:
@@ -346,89 +325,9 @@ def entity_show_command(settings: Settings, element_id: str, state: bool, event:
 # ---------------------------------------------------------------------------
 
 
-class PreflightError(RuntimeError):
-    """Raised when an ingest pre-flight check fails."""
-
-    def __init__(self, message: str, remediation: str) -> None:
-        super().__init__(message)
-        self.remediation = remediation
-
-
-def _check_schema_artifacts(driver, database: str) -> tuple[bool, bool]:
-    """Return ``(has_constraint, has_vector_index)`` for the configured database."""
-    has_constraint = False
-    has_vector_index = False
-    with driver.session(database=database) as session:
-        for row in session.run("SHOW CONSTRAINTS"):
-            labels = row.get("labelsOrTypes") or []
-            if isinstance(labels, list):
-                label_text = ",".join(str(item) for item in labels)
-            else:
-                label_text = str(labels)
-            props = list(row.get("properties") or [])
-            if "Entity" in label_text and "name" in props and "type" in props:
-                has_constraint = True
-                break
-        for row in session.run("SHOW INDEXES"):
-            name = row.get("name") or ""
-            if name == "entity_embedding":
-                has_vector_index = True
-                break
-            labels = row.get("labelsOrTypes") or []
-            if isinstance(labels, list):
-                label_text = ",".join(str(item) for item in labels)
-            else:
-                label_text = str(labels)
-            props = list(row.get("properties") or [])
-            if "Entity" in label_text and "embedding" in props:
-                has_vector_index = True
-                break
-    return has_constraint, has_vector_index
-
-
 def preflight(settings: Settings) -> None:
-    """Verify Neo4j is reachable and the schema is applied before any model spend.
-
-    Raises :class:`PreflightError` with a remediation hint on failure. Gateway
-    and Ollama are intentionally NOT pre-flighted; their errors surface on the
-    first real call with a clear message.
-    """
-    try:
-        driver = _driver(settings)
-    except Exception as error:
-        raise PreflightError(
-            f"Neo4j unreachable at {settings.uri}: {error}. Run `pg check` to verify connectivity.",
-            remediation="Run `pg check` to verify connectivity.",
-        ) from error
-
-    try:
-        try:
-            driver.verify_connectivity()
-        except Exception as error:
-            raise PreflightError(
-                f"Neo4j unreachable at {settings.uri}: {error}. Run `pg check` to verify connectivity.",
-                remediation="Run `pg check` to verify connectivity.",
-            ) from error
-        try:
-            has_constraint, has_vector_index = _check_schema_artifacts(driver, settings.database)
-        except Exception as error:
-            raise PreflightError(
-                f"Neo4j schema inspection failed: {error}. Run `pg init` to apply the schema.",
-                remediation="Run `pg init` to apply the schema.",
-            ) from error
-    finally:
-        driver.close()
-
-    missing: list[str] = []
-    if not has_constraint:
-        missing.append("(name, type) uniqueness constraint")
-    if not has_vector_index:
-        missing.append("vector index on Entity.embedding")
-    if missing:
-        raise PreflightError(
-            "Neo4j schema is missing: " + ", ".join(missing) + ". Run `pg init` to apply the schema.",
-            remediation="Run `pg init` to apply the schema.",
-        )
+    """Pre-flight the configured database; raises :class:`PreflightError`."""
+    schema.preflight(lambda: _driver(settings), uri=settings.uri, database=settings.database)
 
 
 def build_orchestrator(settings: Settings, repeat_mode: str | None = None,
@@ -439,73 +338,15 @@ def build_orchestrator(settings: Settings, repeat_mode: str | None = None,
     value lands on the writer, which validates it before any session opens.
     """
     driver = _driver(settings)
-    entity_registry = load_label_registry(default_entity_registry_path())
-    writer = Neo4jGraphWriter(driver, database=settings.database,
-                              rejected_log_path=settings.rejected_log_path,
-                              repeat_mode=repeat_mode if repeat_mode is not None
-                              else settings.repeat_mode,
-                              entity_registry=entity_registry)
-    store = StagedStore(Neo4jEntityStore(driver, database=settings.database))
-    # Entity-type registry (issues #96/#99): canonicalization before matching
-    # in the resolver and at the entity write boundary share one loaded copy.
-    embedder = _build_embedder(settings)
-    writer.evidence_embedder = embedder
-    messages = OpenAICompatibleMessagesClient(
-        base_url=settings.llm_base_url,
-        model=settings.llm_model,
-        api_key="local-placeholder",
-    )
-    extractor = SequentialExtractor(client=messages, model=settings.llm_model)
-    # Issue #102 two-pass scan: one scanner over the same LLM seam, the
-    # relation registry (its staging section is the auto-append target), the
-    # entity-type registry, and the live-graph store seam. The staging write
-    # target is the working registry under .pg/ — seeded from the packaged
-    # file, so ingestion never dirties a git-tracked file (issue #96).
-    working_registry = ensure_working_registry()
-    scanner = SourceScanner(
-        client=messages,
-        relation_registry=load_label_registry(working_registry),
-        store=store,
-        embedder=embedder,
-        entity_registry=entity_registry,
-        registry_path=working_registry,
-        model=settings.llm_model,
-    )
-    orchestrator = IngestOrchestrator(
-        extractor=extractor,
-        store=store,
-        embedder=embedder,
-        writer=writer,
-        edge_loader=_EdgeLoaderAdapter(driver, settings.database),
-        rejected_log_path=settings.rejected_log_path,
-        novelty_filter=novelty_filter,
-        entity_registry=entity_registry,
-        dispatcher=_dispatcher_for(settings, no_novelty_filter=False),
-        scanner=scanner,
-        date_reader=lambda chunks, source_id: read_publication_date(
-            chunks, messages, model=settings.llm_model, source_id=source_id),
-    )
+    orchestrator = runtime.build_ingest(
+        settings, driver, _build_embedder(settings),
+        repeat_mode=repeat_mode, novelty_filter=novelty_filter,
+        dispatcher=_dispatcher_for(settings, no_novelty_filter=False))
     return orchestrator, driver
 
 
 def _build_embedder(settings: Settings):
-    """Construct the Ollama embedder, returning ``None`` when the seam is unavailable.
-
-    Importing ``OllamaEmbedder`` is lazy so the CLI starts even when the optional
-    dependency is missing in a degraded deployment.
-    """
-    try:
-        from .embedder import OllamaEmbedder
-    except Exception:
-        return None
-    try:
-        embedder = OllamaEmbedder(settings=settings)
-        # Probe once to honour the brief's degraded-mode behaviour. If Ollama is
-        # offline we keep the embedder (it will degrade per-call) but the CLI
-        # caller is informed via the warning emitted on first request.
-        return embedder
-    except Exception:
-        return None
+    return runtime.build_embedder(settings)
 
 
 def reset_command(settings: Settings, yes: bool, out=sys.stdout) -> int:
@@ -562,45 +403,14 @@ def _scripted_approve(_prompt: str) -> str:
     return "approve"
 
 
-class _EdgeLoaderAdapter:
-    """Adapt the module-level ``load_existing_edges`` function to the loader protocol."""
-
-    def __init__(self, driver, database: str) -> None:
-        self._driver = driver
-        self._database = database
-
-    def load_existing_edges(self, triples):
-        return load_existing_edges(self._driver, triples, self._database)
-
-
 def _novelty_filter_for(settings: Settings, no_novelty_filter: bool):
-    """Construct the Jev client for the default always-on gate; ``None`` when opted out."""
-    if no_novelty_filter:
-        return None
-    from .novelty import JevDecisionsClient
-    return JevDecisionsClient(
-        base_url=settings.jev_base_url, model=settings.jev_model,
-        api_key=os.getenv("OPENROUTER_API_KEY", ""), timeout=settings.jev_timeout,
-    )
+    """The default always-on gate; ``None`` when opted out."""
+    return None if no_novelty_filter else runtime.build_novelty_filter(settings)
 
 
 def _dispatcher_for(settings: Settings, no_novelty_filter: bool):
-    """Construct the mis-shape dispatch client (issue #101); ``None`` when opted out.
-
-    Shares the novelty gate's key and opt-out: both are OpenRouter Decisions
-    calls over the same credential, so one flag skips both Jev seams.
-    """
-    if no_novelty_filter:
-        return None
-    from .dispatch import JevDispatchClient
-    return JevDispatchClient(
-        # getattr fallbacks keep minimal Settings stubs in older tests working.
-        base_url=getattr(settings, "jev_base_url",
-                         "https://openrouter.ai/api/alpha/decisions"),
-        model=getattr(settings, "jev_model", "typesafe/jev-1.13"),
-        api_key=os.getenv("OPENROUTER_API_KEY", ""),
-        timeout=getattr(settings, "jev_timeout", 10.0),
-    )
+    """Mis-shape dispatch; ``None`` when opted out, on the novelty gate's flag."""
+    return None if no_novelty_filter else runtime.build_dispatcher(settings)
 
 
 def ingest_command(
@@ -669,7 +479,7 @@ def ingest_command(
         source_files = [path]
     # ADR-0006 decision 4/6: the gate is always-on, so the Decisions API key is
     # required unless explicitly opted out. Fail before any pre-flight spend.
-    if not no_novelty_filter and not os.getenv("OPENROUTER_API_KEY"):
+    if not no_novelty_filter and not runtime.decisions_api_key():
         print(
             "Novelty filter is enabled but OPENROUTER_API_KEY is unset; "
             "set it or pass --no-novelty-filter to opt out.",

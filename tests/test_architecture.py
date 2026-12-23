@@ -55,3 +55,22 @@ def test_every_data_file_is_declared_as_package_data():
         if not any(fnmatch(relative, pattern) for pattern in patterns)
     ]
     assert undeclared == []
+
+
+def test_only_runtime_imports_the_neo4j_driver():
+    offenders = [name for name, tree in _modules() if name != "runtime.py" and any(
+        imported == "neo4j" or imported.startswith("neo4j.")
+        for imported in _imported_names(tree))]
+    assert offenders == []
+
+
+def test_only_config_and_runtime_read_the_environment():
+    offenders = sorted({
+        name for name, tree in _modules() if name not in ("config.py", "runtime.py")
+        for node in ast.walk(tree)
+        if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+            and node.value.id == "os" and node.attr in ("getenv", "environ"))
+        or (isinstance(node, ast.ImportFrom) and node.module == "os"
+            and any(alias.name in ("getenv", "environ") for alias in node.names))
+    })
+    assert offenders == []
