@@ -24,6 +24,11 @@ def _is_source_id(value: str) -> bool:
         unicodedata.category(char) in _UNSUPPORTED_CATEGORIES for char in value)
 
 
+def canonical_source_id(value: str) -> str:
+    """The NFC form under which a source id is stored and looked up."""
+    return unicodedata.normalize("NFC", value)
+
+
 def source_id_for_filename(name: str) -> str:
     """The source id a file is ingested under; raises ``ValueError`` if unusable.
 
@@ -225,6 +230,7 @@ __all__ = [
     "ArrowUpdate",
     "LedgerRow",
     "LedgerWritePlan",
+    "canonical_source_id",
     "complement_aggregate",
     "plan_ledger_writes",
     "resolve_repeat_mode",

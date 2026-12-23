@@ -301,6 +301,24 @@ class IngestOrchestrator:
         started = monotonic()
         self.store.discard()
         chunk_list, source_id = load_source(source_path)
+        return self.run_chunks(chunk_list, source_id, input_fn=input_fn, _started=started)
+
+    def run_chunks(
+        self,
+        chunks: Sequence[Chunk],
+        source_id: str,
+        *,
+        input_fn: Callable[[str], str] | None = None,
+        _started: float | None = None,
+    ) -> IngestResult:
+        """Ingest already-chunked content.
+
+        ``source_id`` must already be a valid source id, and every chunk's
+        ``source_ref`` must start with ``source_id + ":"``.
+        """
+        started = monotonic() if _started is None else _started
+        self.store.discard()
+        chunk_list = list(chunks)
         published = self.published
         if not published and self.date_reader is not None:
             published = self.date_reader(chunk_list, source_id)

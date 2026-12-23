@@ -5,7 +5,6 @@ import argparse
 import inspect
 import json
 import sys
-import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -13,9 +12,9 @@ from typing import Callable
 from . import runtime, schema
 from .config import Settings
 from .extraction_contract import publication_date
-from .factcheck import fact_check_notice, fact_check_rows
+from .factcheck import check_scope, fact_check_notice
 from .label_registry import default_registry_path, ensure_working_registry
-from .ledger import resolve_repeat_mode
+from .ledger import canonical_source_id, resolve_repeat_mode
 from .neo4j import Neo4jGraphWriter, Neo4jLedger
 from .novelty import NoveltyFilter
 from .orchestrator import IngestOrchestrator
@@ -574,7 +573,7 @@ def normalize_relations_command(settings: Settings, out=sys.stdout) -> int:
 
 def provenance_command(settings: Settings, source_id: str, out=sys.stdout) -> int:
     """Walk everything one source claimed, including later-contradicted rows."""
-    source_id = unicodedata.normalize("NFC", source_id)
+    source_id = canonical_source_id(source_id)
     try:
         driver = _driver(settings)
         try:
@@ -609,28 +608,16 @@ def fact_check_command(
     out=sys.stdout,
 ) -> int:
     """Run decide-mode fact-checking over a domain's or a source's rows (ADR-0005)."""
-    if source is not None:
-        source = unicodedata.normalize("NFC", source)
     if (domain is None) == (source is None):
         print("Provide exactly one of --domain or --source.", file=sys.stderr)
         return 2
     try:
-        driver, writer, searcher, llm = _build_fact_check_seams(settings)
+        driver, store, searcher, llm = _build_fact_check_seams(settings)
         try:
-            if domain is not None:
-                rows = writer.rows_for_domain(domain)
-                label = f"domain '{domain}'"
-            else:
-                rows = writer.provenance_for_source(source)
-                label = f"source '{source}'"
-            receipts = fact_check_rows(
-                rows, searcher=searcher, llm=llm,
-                model=settings.llm_model, search_provider="duckduckgo",
+            run = check_scope(
+                store, searcher=searcher, llm=llm, model=settings.llm_model,
                 now=lambda: datetime.now(timezone.utc).isoformat(),
-            )
-            report = writer.save_verdicts(receipts)
-            walked = (
-                writer.verdicts_for_source(source) if source is not None else None
+                domain=domain, source_id=source,
             )
         finally:
             if driver is not None:
@@ -638,21 +625,22 @@ def fact_check_command(
     except Exception as error:
         print(f"Fact-check failed: {error}", file=sys.stderr)
         return 1
+    label = f"domain '{run.domain}'" if run.domain is not None else f"source '{run.source_id}'"
     print(
-        f"Fact-check over {label}: {len(rows)} row(s) checked, "
-        f"{report['verdicts_created']} verdict(s) appended "
-        f"({report['rows_not_found']} row(s) not found).",
+        f"Fact-check over {label}: {len(run.rows)} row(s) checked, "
+        f"{run.report['verdicts_created']} verdict(s) appended "
+        f"({run.report['rows_not_found']} row(s) not found).",
         file=out,
     )
-    for receipt in receipts:
+    for receipt in run.receipts:
         print(
             f"- {receipt.subject} -[{receipt.relation}]-> {receipt.object} "
             f"= {receipt.verdict} (confidence {receipt.confidence:.2f}, "
             f"model={receipt.model}, search={receipt.search_provider})",
             file=out,
         )
-    if walked:
-        print(f"Verdicts recorded for source '{source}': {len(walked)}", file=out)
+    if run.walked:
+        print(f"Verdicts recorded for source '{run.source_id}': {len(run.walked)}", file=out)
     return 0
 
 
