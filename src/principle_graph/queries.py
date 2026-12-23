@@ -180,7 +180,9 @@ class GraphQueries:
                 "MATCH (e)-[r]-(n:Entity) "
                 "RETURN DISTINCT type(r) AS relation, "
                 "CASE WHEN startNode(r) = e THEN 'outgoing' ELSE 'incoming' END AS direction, "
-                "elementId(n) AS element_id, n.name AS name, n.type AS type "
+                "elementId(n) AS element_id, n.name AS name, n.type AS type, "
+                "coalesce(r.confidence, 0.0) AS confidence, "
+                "coalesce(r.scope_conditions, '') AS scope_conditions "
                 "ORDER BY relation, direction, name"
             )
         return self._rows(query, eid=element_id)
