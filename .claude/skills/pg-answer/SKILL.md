@@ -1,6 +1,7 @@
 ---
 name: pg-answer
-description: Answer a question from the Principle Graph with the pg CLI by searching events, walking linked entities up to 5 levels, and reading each entity's events and states. Use when the user wants a question answered from the graph, or runs /pg-answer.
+description: Answer a question from the Principle Graph with the pg CLI by searching events, walking linked entities (5 levels by default), and reading each entity's events and states. Use when the user wants a question answered from the graph, or runs /pg-answer.
+argument-hint: "<question> [--top-k N] [--depth N]"
 ---
 
 # pg-answer
@@ -17,20 +18,33 @@ pg check
 
 Neo4j and Ollama must be reachable.
 
+## Variables
+
+Take these from the arguments when given; otherwise use the default. The rest
+of the arguments is the question.
+
+| Variable | Argument | Default | Effect |
+|---|---|---|---|
+| `TOP_K` | `--top-k` | `10` | hits returned by each search |
+| `DEPTH` | `--depth` | `5` | levels of linked entities to walk |
+
+Each shell is new, so put the values into the commands below, and state the
+values used in the answer.
+
 ## Steps
 
 1. **List relevant events.** Search with several terms drawn from the question.
    Each hit names the subject and object entity with their elementIds.
 
    ```sh
-   pg query event "<term>" --top-k 10
+   pg query event "<term>" --top-k <TOP_K>
    ```
 
-2. **Find linked entities, up to 5 levels.** Start from the entities in the
+2. **Find linked entities, up to `DEPTH` levels.** Start from the entities in the
    relevant hits.
 
    ```sh
-   python3 .claude/skills/pg-answer/pgwalk.py links <elementId> --depth 5
+   python3 .claude/skills/pg-answer/pgwalk.py links <elementId> --depth <DEPTH>
    ```
 
    The starting entity appears in the output as its elementId.
@@ -47,7 +61,7 @@ Neo4j and Ollama must be reachable.
 ## Rules
 
 - If step 1 finds nothing relevant, say so and do not walk unrelated entities.
-  `pg query entity "<term>"` can confirm that an entity is absent.
+  `pg query entity "<term>" --top-k <TOP_K>` can confirm that an entity is absent.
 - A search score does not prove relevance. Judge the evidence quotes.
 - Tag each claim `[graph]` or `[own]`. Never present model knowledge as graph
   content.
