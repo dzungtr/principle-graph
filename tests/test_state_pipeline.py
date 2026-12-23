@@ -76,9 +76,13 @@ def test_validate_state_rejects_missing_required_fields():
         validate_state(payload)
 
 
-def test_validate_state_rejects_bad_snake_case_state_key():
+def test_validate_state_normalizes_state_key_formatting():
+    assert validate_state(_state_input(state_key="Approval Rating"))["state_key"] == "approval_rating"
+
+
+def test_validate_state_rejects_state_key_with_no_snake_case_form():
     with pytest.raises(ContractError):
-        validate_state(_state_input(state_key="Approval Rating"))
+        validate_state(_state_input(state_key="--"))
 
 
 def test_validate_state_normalizes_numeric_values_to_strings():

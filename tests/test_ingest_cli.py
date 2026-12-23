@@ -203,6 +203,7 @@ def _novelty_gate_off(monkeypatch):
 class _FakeStats:
     def __init__(self, verdict: str) -> None:
         self.verdict = verdict
+        self.all_contract_rejected = False
         self.source = "demo.md"
         self.rendered = f"transcript-verdict={verdict}\n"
 
@@ -719,3 +720,56 @@ def test_ingest_directory_keep_first_repeat_keyed_per_filename(tmp_path: Path, m
     assert "transcript-verdict=approved" in out.getvalue()
     assert "transcript-verdict=rejected" in out.getvalue()
     assert "Ingested 2 files: OK 1, skipped 0, failed 1" in out.getvalue()
+
+
+def test_ingest_folder_exits_5_when_every_candidate_is_rejected_and_continues(
+        tmp_path: Path, monkeypatch):
+    """One file losing every candidate fails loudly; the other files still ingest."""
+    from principle_graph.extraction import SequentialExtractor
+    from principle_graph.extraction_contract import chunk_markdown
+    from principle_graph.llm_gateway import MessagesResponse, ToolUseBlock
+    from principle_graph.neo4j import RejectedRecordSink
+    from principle_graph.orchestrator import IngestOrchestrator
+    from principle_graph.reduction import InMemoryGraph
+
+    folder = tmp_path / "notes"
+    folder.mkdir()
+    responses = []
+    for name, confidence in (("a.md", 2), ("b.md", 0.9)):
+        (folder / name).write_text("# A\nrates reduce borrowing.\n", encoding="utf-8")
+        ref = chunk_markdown((folder / name).read_text(encoding="utf-8"), name)[0].source_ref
+        responses.append(MessagesResponse([ToolUseBlock("tool_use", "propose_triple", {
+            "subject": "rates", "subject_type": "concept", "relation": "reduces",
+            "object": "borrowing", "object_type": "concept", "confidence": confidence,
+            "evidence": "rates reduce borrowing", "source_ref": ref})]))
+
+    class _Client:
+        def create(self, **_kwargs):
+            return responses.pop(0)
+
+    class _Writer(InMemoryGraph):
+        def record_rejected(self, record):
+            RejectedRecordSink(tmp_path / "rejected.jsonl").record_rejected(record)
+
+    class _Store:
+        def find_entities(self, *_args):
+            return []
+
+    writer = _Writer()
+    orchestrator = IngestOrchestrator(
+        SequentialExtractor(_Client()), _Store(), None, writer,
+        rejected_log_path=str(tmp_path / "rejected.jsonl"))
+    _folder_orchestrator(monkeypatch, orchestrator)
+
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stderr(err):
+        code = ingest_command(_settings(), str(folder), yes=True, out=out)
+
+    assert code == 5
+    assert "a.md: all 1 extracted candidates were rejected" in err.getvalue()
+    assert str(tmp_path / "rejected.jsonl") in err.getvalue()
+    assert "Ingested 2 files: OK 1, skipped 0, failed 1" in out.getvalue()
+    assert ("rates", "REDUCES", "borrowing") in writer.edges
+    records = [json.loads(line) for line in
+               (tmp_path / "rejected.jsonl").read_text().splitlines()]
+    assert [(r["stage"], r["source"]) for r in records] == [("contract", "a.md")]

@@ -349,12 +349,6 @@ def _invalid_record(candidate: Mapping[str, Any], guard_class: str, step: str,
     }
 
 
-def _ensure_scope(repaired: dict[str, Any]) -> None:
-    """The triple contract requires non-empty scope text; unconditional says so."""
-    if not str(repaired.get("scope_conditions", "")).strip():
-        repaired["scope_conditions"] = "unconditional"
-
-
 def _state_candidate(candidate: Mapping[str, Any], payload: Mapping[str, Any]) -> dict[str, Any]:
     """Build a ``propose_state``-shaped candidate from a ``to_state`` payload.
 
@@ -408,13 +402,12 @@ def _member_triples(candidate: Mapping[str, Any], members: Any,
             "object_type": member.get("object_type", ""),
             "confidence": candidate["confidence"],
             "evidence": candidate["evidence"],  # shared evidence, ADR-0008
-            # Inherit the original scope; members may override. The contract
-            # requires non-empty scope text, so unconditional repairs say so.
+            # Inherit the original scope; members may override.
             "scope_conditions": (
                 scope_conditions if scope_conditions is not None
                 else str(member.get("scope_conditions")
                          or candidate.get("scope_conditions")
-                         or "unconditional")),
+                         or "")),
             "source_ref": candidate["source_ref"],
         }
         if "domain" in candidate:
@@ -460,7 +453,6 @@ def dispatch(candidate: Mapping[str, Any], guard_class: str, chunk: Chunk,
         repaired = dict(candidate)
         repaired["scope_conditions"] = (
             f"{candidate.get('scope_conditions', '')} {scope}".strip()).strip()
-        _ensure_scope(repaired)
         try:
             validate_triple(repaired)
         except (ContractError, TypeError, ValueError) as error:
@@ -490,7 +482,6 @@ def dispatch(candidate: Mapping[str, Any], guard_class: str, chunk: Chunk,
         repaired[slot] = payload["group_name"]
         if payload.get("group_type"):
             repaired[f"{slot}_type"] = str(payload["group_type"])
-        _ensure_scope(repaired)
         try:
             validate_triple(repaired)
         except (ContractError, TypeError, ValueError) as error:
@@ -505,7 +496,6 @@ def dispatch(candidate: Mapping[str, Any], guard_class: str, chunk: Chunk,
         if qualifier:
             repaired["scope_conditions"] = (
                 f"{candidate.get('scope_conditions', '')} {qualifier}".strip()).strip()
-        _ensure_scope(repaired)
         try:
             validate_triple(repaired)
         except (ContractError, TypeError, ValueError) as error:
@@ -517,7 +507,6 @@ def dispatch(candidate: Mapping[str, Any], guard_class: str, chunk: Chunk,
         repaired["object"] = payload["endpoint"]
         if payload.get("endpoint_type"):
             repaired["object_type"] = str(payload["endpoint_type"])
-        _ensure_scope(repaired)
         try:
             validate_triple(repaired)
         except (ContractError, TypeError, ValueError) as error:

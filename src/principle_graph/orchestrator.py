@@ -11,6 +11,7 @@ identity and keep-first leaves it untouched (ADR-0002), so aggregates cannot wob
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from time import monotonic
@@ -78,6 +79,10 @@ class IngestStats:
     rejected_count: int
     rejected_log_path: str
     elapsed_seconds: float
+    # Extraction-contract rejections (distinct from Mode-2 ``rejected_count``):
+    # every tool call the model made, and why the refused ones were refused.
+    extracted_candidates: int = 0
+    contract_rejections: Mapping[str, int] = field(default_factory=dict)
     # ADR-0003: unknown verbs passed through at the write boundary, per-verb
     # occurrence counts from the writer's boundary flag; empty when all verbs
     # canonicalized or the writer does not track them.
@@ -115,6 +120,15 @@ class IngestStats:
     dispatch_step_counts: Mapping[str, int] = field(default_factory=dict)
     dispatch_flagged_notes: tuple[str, ...] = ()
 
+    @property
+    def contract_rejected_count(self) -> int:
+        return sum(self.contract_rejections.values())
+
+    @property
+    def all_contract_rejected(self) -> bool:
+        """Candidates were extracted and the contract refused every one."""
+        return 0 < self.extracted_candidates == self.contract_rejected_count
+
     def render(self) -> str:
         committed_lines = [
             "End-to-end ingest transcript",
@@ -135,6 +149,16 @@ class IngestStats:
             f"commit result: {self.committed_entities} entities, {self.committed_edges} edges committed",
             f"rejected items: {self.rejected_count} (log: {self.rejected_log_path})",
         ])
+        if self.contract_rejections:
+            committed_lines.append(
+                f"contract rejections: {self.contract_rejected_count} of "
+                f"{self.extracted_candidates} extracted candidates "
+                f"(log: {self.rejected_log_path})")
+            committed_lines.extend(
+                f"  - {reason}: {count}" for reason, count in sorted(
+                    self.contract_rejections.items(), key=lambda item: (-item[1], item[0])))
+        else:
+            committed_lines.append("contract rejections: 0")
         if self.unknown_relations:
             unknown = ", ".join(
                 f"{verb}={count}" for verb, count in self.unknown_relations)
@@ -273,6 +297,13 @@ class IngestOrchestrator:
             scan_calls = scan.scan_calls
             consolidation_calls = scan.consolidation_calls
         run = self._extract(chunk_list, verb_menu=verb_menu, entity_roster=entity_roster)
+        # Logged before dispatch and the novelty gate so an abort there cannot
+        # lose them. Counted before those stages reshape the candidate stream.
+        self._record_contract_rejections(run, source_id)
+        extracted_candidates = (
+            len(run.candidates) + len(run.state_candidates) + len(run.rejected))
+        contract_rejections = Counter(str(record["reason"]) for record in run.rejected)
+        all_rejected = bool(run.rejected) and len(run.rejected) == extracted_candidates
         # Issue #101 mis-shape dispatch: after extract, before the novelty gate
         # (shaping before admission). Well-formed triples bypass entirely. A
         # dispatcher outage raises DispatchError out of ``run`` — hard abort,
@@ -317,13 +348,20 @@ class IngestOrchestrator:
         # Issue #101 fix round 1: flagged candidates surface at the Mode-2
         # review checkpoint — before the approve/reject prompt — so the human
         # reviewer sees what dispatch declined to reshape (PRD #95 story 23).
-        review = review_and_commit(
-            delta, self.writer,
-            input_fn=input_fn or (lambda _prompt: "approve"),
-            flagged_notes=tuple(dispatch_stats["flagged"]))
+        if all_rejected:
+            # Nothing to review: do not prompt over an empty delta.
+            review = ReviewResult(GraphDelta(), [])
+        else:
+            review = review_and_commit(
+                delta, self.writer,
+                input_fn=input_fn or (lambda _prompt: "approve"),
+                flagged_notes=tuple(dispatch_stats["flagged"]))
         committed_entities = len(delta.new_entities)
         committed_edges = len(delta.new_edges) + len(delta.updated_edges)
-        verdict = "rejected" if review.rejected else "approved"
+        if all_rejected:
+            verdict = "not run"
+        else:
+            verdict = "rejected" if review.rejected else "approved"
         states_committed = 0
         if verdict == "approved":
             states_committed = self._commit_states(approved_states, source_id)
@@ -340,6 +378,8 @@ class IngestOrchestrator:
             rejected_count=len(review.rejected),
             rejected_log_path=str(self.rejected_log_path),
             elapsed_seconds=monotonic() - started,
+            extracted_candidates=extracted_candidates,
+            contract_rejections=dict(contract_rejections),
             unknown_relations=tuple(
                 sorted(getattr(self.writer, "unknown_relation_counts", {}).items())
             ),
@@ -375,6 +415,15 @@ class IngestOrchestrator:
         if not verb_menu and not entity_roster:
             return self.extractor.run(chunks)
         return self.extractor.run(chunks, verb_menu=verb_menu, entity_roster=entity_roster)
+
+    def _record_contract_rejections(self, run: ExtractionRun, source_id: str) -> None:
+        """One rejected-log record per candidate the extraction contract refused."""
+        record_rejected = getattr(self.writer, "record_rejected", None)
+        if not callable(record_rejected):
+            return
+        for record in run.rejected:
+            record_rejected({
+                **record, "stage": "contract", "decision": "rejected", "source": source_id})
 
     def _dispatch(self, run: ExtractionRun, chunk_by_ref: Mapping[str, Chunk],
                   stats: dict[str, Any]) -> None:

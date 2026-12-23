@@ -26,13 +26,15 @@ One tool call contains one directed candidate edge:
 }
 ```
 
-All fields except `domain` are required. Strings are trimmed and must be non-empty.
-`confidence` is an extraction-event confidence (not the graph edge's accumulated
+All fields except `domain` are required. `subject`, `object`, `evidence` and
+`source_ref` must be non-empty. `scope_conditions` is an empty string for an
+unconditional claim (an omitted, null or blank value is read as empty). Entity names,
+values and evidence are kept exactly as extracted. `confidence` is an extraction-event confidence (not the graph edge's accumulated
 confidence) and is inclusive in the range `[0, 1]`. `evidence` is a faithful, short
 paraphrase—not a quote invented from memory. `source_ref` identifies the source, page
 where available, and chunk (`book-1:chapter-2/section-3/page-14`). `domain` is an
-optional topic tag (`snake_case` when present); omitting it leaves the row explicitly
-untagged. Canonicalization against the domain registry happens at the write boundary,
+optional topic tag (`snake_case` when present); omitting it, or sending it blank,
+leaves the row explicitly untagged. Canonicalization against the domain registry happens at the write boundary,
 not here.
 
 ## `propose_state`
@@ -64,11 +66,32 @@ and the measurement never becomes its own node or an edge endpoint.
 
 `subject_type`, `object_type`, and `relation` (and `entity_type`, `state_key`) are
 **normalized labels**, not a closed enum. They must be lowercase `snake_case`
-(`^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$`). A strict enum would reject valid concepts in an
+(`^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$`), as is `domain`. The system prompt states the
+rule and the tool schemas carry it as a `pattern`; because a model may still slip, the
+validator first folds case, accents, spaces and punctuation (`"Policy/Budget"` →
+`policy_budget`), so formatting never discards a claim. A label with no such form
+(empty, starting with a digit, or containing non-Latin letters) is rejected. The ledger's
+`raw_relation` therefore holds the folded spelling of the verb. A strict enum would reject valid concepts in an
 unfamiliar book; unrestricted prose would make resolution and querying unstable.
 Canonicalization against the registries happens at the write boundary: alias spellings
 collapse, unknown labels pass through flagged, never rejected. Resolution may merge
 aliases; extraction must not silently rewrite the source claim.
+
+## Contract rejections
+
+A tool call that fails validation never reaches resolution or the graph, and is never
+dropped silently:
+
+- the end-of-run transcript counts rejections by reason
+  (`contract rejections: 8 of 40 extracted candidates`); this is separate from the
+  `rejected items` line, which counts Mode-2 review rejections;
+- each one is appended to the rejected log (`PG_REJECTED_LOG_PATH`) as one JSON line
+  with `stage: "contract"`, `decision: "rejected"`, `source`, `chunk_id`, `source_ref`,
+  `tool`, `candidate` (as the model sent it) and `reason`. Mode-2 records carry no
+  `stage`;
+- when candidates were extracted and every one was rejected, review is skipped,
+  nothing is committed and `pg ingest` exits **5**. Folder ingest still processes the
+  remaining files and then exits non-zero.
 
 ## Shaping rules
 

@@ -716,8 +716,9 @@ def _ingest_single_file(orchestrator, source_path: Path, *,
     """Run the orchestrator over one source file and emit its stats block.
 
     Returns the single-file exit code: 0 approved, 4 rejected, 3 orchestrator
-    error. Used by both the single-file and folder ingest paths so the review
-    loop and stats emission behave identically per file.
+    error, 5 every extracted candidate refused by the extraction contract.
+    Used by both the single-file and folder ingest paths so the review loop and
+    stats emission behave identically per file.
     """
     try:
         result = orchestrator.run(source_path, input_fn=review_input)
@@ -725,6 +726,15 @@ def _ingest_single_file(orchestrator, source_path: Path, *,
         print(f"Ingest failed: {error}", file=sys.stderr)
         return 3
     print(result.stats.render(), file=out)
+    if result.stats.all_contract_rejected:
+        print(
+            f"Ingest failed: {source_path.name}: all "
+            f"{result.stats.extracted_candidates} extracted candidates were rejected "
+            "by the extraction contract; nothing committed. "
+            f"See {result.stats.rejected_log_path}.",
+            file=sys.stderr,
+        )
+        return 5
     # Decide-mode trigger surfacing (issue #80, ADR-0005): domains that the
     # Decide-mode trigger surfacing (issue #80, ADR-0005): domains among the
     # REVIEW-APPROVED rows are announced for fact-check. Deriving from
