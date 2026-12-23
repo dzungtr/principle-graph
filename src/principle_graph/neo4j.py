@@ -137,7 +137,135 @@ class _Transaction:
                 self._session.__exit__(None, None, None)
 
 
-class Neo4jGraphWriter:
+class Neo4jLedger:
+    """Ledger reads and Verdict writes. Constructing one reads no file."""
+
+    def __init__(self, driver: Any, database: str = "neo4j") -> None:
+        self.driver = driver
+        self.database = database
+
+    # Provenance walk: everything one source claimed, latest state irrelevant —
+    # rows a later extraction or verdict contradicted still appear (issue #79).
+    _PROVENANCE_WALK_QUERY = (
+        "MATCH (src:Source {id: $source_id})<-[:FROM_SOURCE]-"
+        "(e:ExtractionEvent)<-[:REPORTED]-(s:Entity) "
+        "MATCH (e)-[:ABOUT]->(o:Entity) "
+        "RETURN s.name AS subject, e.relation AS relation, o.name AS object, "
+        "e.source_ref AS source_ref, e.confidence AS confidence, "
+        "e.evidence AS evidence, e.scope_conditions AS scope_conditions, "
+        "e.domain AS domain "
+        "ORDER BY e.created_at"
+    )
+    # --- decide-mode fact-check store (issue #80, ADR-0005) ----------------
+    _FACTCHECK_ROWS_FOR_DOMAIN_QUERY = (
+        "MATCH (s:Entity)-[:REPORTED]->(e:ExtractionEvent)-[:ABOUT]->(o:Entity) "
+        "WHERE e.domain = $domain "
+        "RETURN s.name AS subject, e.relation AS relation, o.name AS object, "
+        "e.source_ref AS source_ref, e.confidence AS confidence, "
+        "e.evidence AS evidence, e.scope_conditions AS scope_conditions, "
+        "e.domain AS domain, e.raw_relation AS raw_relation "
+        "ORDER BY e.created_at"
+    )
+    # Append-only receipt: CREATE (never MERGE) makes each run a fresh verdict;
+    # rows are only MATCHed — no SET touches row or arrow properties.
+    _VERDICT_CREATE_QUERY = (
+        "MATCH (s:Entity {name: $subject})-[:REPORTED]->"
+        "(e:ExtractionEvent {relation: $relation, source_ref: $source_ref})"
+        "-[:ABOUT]->(o:Entity {name: $object}) "
+        "CREATE (v:Verdict {id: $verdict_id, verdict: $verdict, "
+        "confidence: $confidence, evidence_urls: $evidence_urls, "
+        "model: $model, search_provider: $search_provider, "
+        "reasoning: $reasoning, created_at: $created_at}) "
+        "CREATE (v)-[:CHECKS]->(e) "
+        "RETURN v.id AS id"
+    )
+    _VERDICTS_FOR_SOURCE_QUERY = (
+        "MATCH (src:Source {id: $source_id})-[:FROM_SOURCE]->"
+        "(e:ExtractionEvent)<-[:REPORTED]-(s:Entity), "
+        "(e)-[:ABOUT]->(o:Entity), (v:Verdict)-[:CHECKS]->(e) "
+        "RETURN s.name AS subject, e.relation AS relation, o.name AS object, "
+        "e.source_ref AS source_ref, v.verdict AS verdict, "
+        "v.confidence AS confidence, v.evidence_urls AS evidence_urls, "
+        "v.model AS model, v.search_provider AS search_provider, "
+        "v.reasoning AS reasoning, toString(v.created_at) AS created_at "
+        "ORDER BY v.created_at, v.id"
+    )
+
+    def provenance_for_source(self, source_id: str) -> list[LedgerRow]:
+        """Everything one source claimed: all rows linked via FROM_SOURCE (ADR-0004).
+
+        Read-only over the ledger — later verdicts or re-aggregations never hide
+        what a source claimed; rows return with their refs and evidence.
+        """
+        with self.driver.session(database=self.database) as session:
+            return [
+                LedgerRow(
+                    record["subject"], _relation(record["relation"]),
+                    record["object"], record["source_ref"] or "",
+                    float(record["confidence"] or 0.0),
+                    record["evidence"] or "", record["scope_conditions"] or "",
+                    record["domain"] or "",
+                )
+                for record in session.run(
+                    self._PROVENANCE_WALK_QUERY, source_id=source_id
+                )
+            ]
+
+    def rows_for_domain(self, domain: str) -> list[LedgerRow]:
+        """All ledger rows carrying a domain tag (ADR-0002 optional field)."""
+        with self.driver.session(database=self.database) as session:
+            return [
+                LedgerRow(
+                    record["subject"], _relation(record["relation"]),
+                    record["object"], record["source_ref"] or "",
+                    float(record["confidence"] or 0.0),
+                    record["evidence"] or "", record["scope_conditions"] or "",
+                    record["domain"] or "",
+                    raw_relation=record["raw_relation"] or "",
+                )
+                for record in session.run(
+                    self._FACTCHECK_ROWS_FOR_DOMAIN_QUERY, domain=domain)
+            ]
+
+    def save_verdicts(self, receipts) -> dict[str, int]:
+        """Write append-only :Verdict nodes CHECKS-wired to their rows (ADR-0005).
+
+        Each receipt becomes a new node (CREATE, not MERGE) so re-runs append
+        fresh verdicts; rows and arrows are never mutated. Receipts whose row
+        identity no longer exists are counted, not written.
+        """
+        import uuid
+        created = 0
+        not_found = 0
+        with self.driver.session(database=self.database) as session:
+            for receipt in receipts:
+                record = session.run(
+                    self._VERDICT_CREATE_QUERY,
+                    verdict_id=str(uuid.uuid4()),
+                    subject=receipt.subject, relation=_relation(receipt.relation),
+                    object=receipt.object, source_ref=receipt.source_ref,
+                    verdict=receipt.verdict, confidence=receipt.confidence,
+                    evidence_urls=list(receipt.evidence_urls),
+                    model=receipt.model, search_provider=receipt.search_provider,
+                    reasoning=receipt.reasoning, created_at=receipt.created_at,
+                ).single()
+                if record is None:
+                    not_found += 1
+                else:
+                    created += 1
+        return {"verdicts_created": created, "rows_not_found": not_found}
+
+    def verdicts_for_source(self, source_id: str) -> list[dict]:
+        """Verdicts over everything one source claimed (per-source walking)."""
+        with self.driver.session(database=self.database) as session:
+            return [
+                dict(record)
+                for record in session.run(
+                    self._VERDICTS_FOR_SOURCE_QUERY, source_id=source_id)
+            ]
+
+
+class Neo4jGraphWriter(Neo4jLedger):
     """GraphWriter seam implementation: entity/edge upserts, get-edge, rejected records."""
 
     def __init__(
@@ -152,8 +280,7 @@ class Neo4jGraphWriter:
         entity_registry: LabelRegistry | None = None,
         evidence_embedder: EvidenceEmbeddingProvider | None = None,
     ) -> None:
-        self.driver = driver
-        self.database = database
+        super().__init__(driver, database)
         # Evidence-search slice: optional embedder over ledger-row evidence text.
         # None disables evidence embedding entirely — rows still write (the
         # never-reject stance) and simply carry no embedding until backfilled.
@@ -638,18 +765,6 @@ class Neo4jGraphWriter:
         "MATCH (src:Source {id: $source_id}) "
         "MERGE (e)-[:FROM_SOURCE]->(src)"
     )
-    # Provenance walk: everything one source claimed, latest state irrelevant —
-    # rows a later extraction or verdict contradicted still appear (issue #79).
-    _PROVENANCE_WALK_QUERY = (
-        "MATCH (src:Source {id: $source_id})<-[:FROM_SOURCE]-"
-        "(e:ExtractionEvent)<-[:REPORTED]-(s:Entity) "
-        "MATCH (e)-[:ABOUT]->(o:Entity) "
-        "RETURN s.name AS subject, e.relation AS relation, o.name AS object, "
-        "e.source_ref AS source_ref, e.confidence AS confidence, "
-        "e.evidence AS evidence, e.scope_conditions AS scope_conditions, "
-        "e.domain AS domain "
-        "ORDER BY e.created_at"
-    )
 
     def backfill_sources(self) -> dict[str, int]:
         """Create :Source nodes and FROM_SOURCE edges for existing rows (ADR-0004).
@@ -700,26 +815,6 @@ class Neo4jGraphWriter:
                 "sources_created": sources_created,
                 "sources_already_present": len(row_source_ids & initial_ids),
             }
-
-    def provenance_for_source(self, source_id: str) -> list[LedgerRow]:
-        """Everything one source claimed: all rows linked via FROM_SOURCE (ADR-0004).
-
-        Read-only over the ledger — later verdicts or re-aggregations never hide
-        what a source claimed; rows return with their refs and evidence.
-        """
-        with self.driver.session(database=self.database) as session:
-            return [
-                LedgerRow(
-                    record["subject"], _relation(record["relation"]),
-                    record["object"], record["source_ref"] or "",
-                    float(record["confidence"] or 0.0),
-                    record["evidence"] or "", record["scope_conditions"] or "",
-                    record["domain"] or "",
-                )
-                for record in session.run(
-                    self._PROVENANCE_WALK_QUERY, source_id=source_id
-                )
-            ]
 
     # --- relation normalization pass (issue #77, ADR-0003) -----------------
     _NORMALIZE_ROWS_LOAD_QUERY = (
@@ -820,94 +915,6 @@ class Neo4jGraphWriter:
                 "arrows_recomputed": arrows_recomputed,
                 "unknown_flagged": len(plan.unknown_flagged),
             }
-
-    # --- decide-mode fact-check store (issue #80, ADR-0005) ----------------
-    _FACTCHECK_ROWS_FOR_DOMAIN_QUERY = (
-        "MATCH (s:Entity)-[:REPORTED]->(e:ExtractionEvent)-[:ABOUT]->(o:Entity) "
-        "WHERE e.domain = $domain "
-        "RETURN s.name AS subject, e.relation AS relation, o.name AS object, "
-        "e.source_ref AS source_ref, e.confidence AS confidence, "
-        "e.evidence AS evidence, e.scope_conditions AS scope_conditions, "
-        "e.domain AS domain, e.raw_relation AS raw_relation "
-        "ORDER BY e.created_at"
-    )
-    # Append-only receipt: CREATE (never MERGE) makes each run a fresh verdict;
-    # rows are only MATCHed — no SET touches row or arrow properties.
-    _VERDICT_CREATE_QUERY = (
-        "MATCH (s:Entity {name: $subject})-[:REPORTED]->"
-        "(e:ExtractionEvent {relation: $relation, source_ref: $source_ref})"
-        "-[:ABOUT]->(o:Entity {name: $object}) "
-        "CREATE (v:Verdict {id: $verdict_id, verdict: $verdict, "
-        "confidence: $confidence, evidence_urls: $evidence_urls, "
-        "model: $model, search_provider: $search_provider, "
-        "reasoning: $reasoning, created_at: $created_at}) "
-        "CREATE (v)-[:CHECKS]->(e) "
-        "RETURN v.id AS id"
-    )
-    _VERDICTS_FOR_SOURCE_QUERY = (
-        "MATCH (src:Source {id: $source_id})-[:FROM_SOURCE]->"
-        "(e:ExtractionEvent)<-[:REPORTED]-(s:Entity), "
-        "(e)-[:ABOUT]->(o:Entity), (v:Verdict)-[:CHECKS]->(e) "
-        "RETURN s.name AS subject, e.relation AS relation, o.name AS object, "
-        "e.source_ref AS source_ref, v.verdict AS verdict, "
-        "v.confidence AS confidence, v.evidence_urls AS evidence_urls, "
-        "v.model AS model, v.search_provider AS search_provider, "
-        "v.reasoning AS reasoning, toString(v.created_at) AS created_at "
-        "ORDER BY v.created_at, v.id"
-    )
-
-    def rows_for_domain(self, domain: str) -> list[LedgerRow]:
-        """All ledger rows carrying a domain tag (ADR-0002 optional field)."""
-        with self.driver.session(database=self.database) as session:
-            return [
-                LedgerRow(
-                    record["subject"], _relation(record["relation"]),
-                    record["object"], record["source_ref"] or "",
-                    float(record["confidence"] or 0.0),
-                    record["evidence"] or "", record["scope_conditions"] or "",
-                    record["domain"] or "",
-                    raw_relation=record["raw_relation"] or "",
-                )
-                for record in session.run(
-                    self._FACTCHECK_ROWS_FOR_DOMAIN_QUERY, domain=domain)
-            ]
-
-    def save_verdicts(self, receipts) -> dict[str, int]:
-        """Write append-only :Verdict nodes CHECKS-wired to their rows (ADR-0005).
-
-        Each receipt becomes a new node (CREATE, not MERGE) so re-runs append
-        fresh verdicts; rows and arrows are never mutated. Receipts whose row
-        identity no longer exists are counted, not written.
-        """
-        import uuid
-        created = 0
-        not_found = 0
-        with self.driver.session(database=self.database) as session:
-            for receipt in receipts:
-                record = session.run(
-                    self._VERDICT_CREATE_QUERY,
-                    verdict_id=str(uuid.uuid4()),
-                    subject=receipt.subject, relation=_relation(receipt.relation),
-                    object=receipt.object, source_ref=receipt.source_ref,
-                    verdict=receipt.verdict, confidence=receipt.confidence,
-                    evidence_urls=list(receipt.evidence_urls),
-                    model=receipt.model, search_provider=receipt.search_provider,
-                    reasoning=receipt.reasoning, created_at=receipt.created_at,
-                ).single()
-                if record is None:
-                    not_found += 1
-                else:
-                    created += 1
-        return {"verdicts_created": created, "rows_not_found": not_found}
-
-    def verdicts_for_source(self, source_id: str) -> list[dict]:
-        """Verdicts over everything one source claimed (per-source walking)."""
-        with self.driver.session(database=self.database) as session:
-            return [
-                dict(record)
-                for record in session.run(
-                    self._VERDICTS_FOR_SOURCE_QUERY, source_id=source_id)
-            ]
 
     def get_edge(self, subject: str, relation: str, object_: str) -> GraphEdge | None:
         relation = _relation(relation)

@@ -10,13 +10,14 @@ from typing import Any
 
 from .config import Settings
 from .extraction import SequentialExtractor, read_publication_date
+from .factcheck import HtmlWebSearcher, LocalVerdictLLM
 from .label_registry import (
     default_entity_registry_path,
     ensure_working_registry,
     load_label_registry,
 )
 from .llm_gateway import OpenAICompatibleMessagesClient
-from .neo4j import Neo4jEntityStore, Neo4jGraphWriter, load_existing_edges
+from .neo4j import Neo4jEntityStore, Neo4jGraphWriter, Neo4jLedger, load_existing_edges
 from .orchestrator import IngestOrchestrator
 from .resolution import StagedStore
 from .scan import SourceScanner
@@ -143,3 +144,14 @@ def build_ingest(settings: Settings, driver: Any, embedder: Any | None, *,
         date_reader=lambda chunks, source_id: read_publication_date(
             chunks, messages, model=settings.llm_model, source_id=source_id),
     )
+
+
+def build_fact_check(settings: Settings, driver: Any) -> tuple[Neo4jLedger, HtmlWebSearcher, LocalVerdictLLM]:
+    """Fact-check seams: ledger, DuckDuckGo searcher, local verdict LLM."""
+    ledger = Neo4jLedger(driver, database=settings.database)
+    messages = OpenAICompatibleMessagesClient(
+        base_url=settings.llm_base_url, model=settings.llm_model,
+        api_key="local-placeholder",
+    )
+    llm = LocalVerdictLLM(messages, model=settings.llm_model)
+    return ledger, HtmlWebSearcher(), llm

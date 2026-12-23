@@ -16,9 +16,10 @@ from .extraction_contract import publication_date
 from .factcheck import fact_check_notice, fact_check_rows
 from .label_registry import default_registry_path, ensure_working_registry
 from .ledger import resolve_repeat_mode
-from .neo4j import Neo4jGraphWriter
+from .neo4j import Neo4jGraphWriter, Neo4jLedger
 from .novelty import NoveltyFilter
 from .orchestrator import IngestOrchestrator
+from .queries import EmbedderUnavailable, EntityNotFound, GraphQueries
 from .schema import PreflightError
 
 
@@ -57,63 +58,11 @@ def apply_schema(settings: Settings) -> int:
     return 0
 
 
-class _Neo4jQueryGraph:
-    """Read-only Cypher runner over the live graph for the query/entity commands.
-
-    Replaces the removed ``pg query <text>`` fan-out command: those commands
-    now run directly against the vector indexes and ledger wiring, and every
-    lookup/output uses ``elementId()`` so results can be chained between
-    commands.
-    """
-
-    def __init__(self, settings: Settings):
-        self.driver = _driver(settings)
-        self.database = settings.database
-
-    def close(self) -> None:
-        self.driver.close()
-
-    def rows(self, cypher: str, **params):
-        with self.driver.session(database=self.database) as session:
-            return [dict(record) for record in session.run(cypher, **params)]
-
-
-# Vector search fetches a wider candidate pool than the requested top-k so a
-# similarity-threshold filter can be applied before the final LIMIT.
-_VECTOR_SEARCH_FETCH_LIMIT = 100
-
-# The event search spans the :ExtractionEvent evidence vector index
-# (ADR-0001); StateEvent rows are reached via `pg entity show --state`.
-_EVIDENCE_VECTOR_INDEXES = (
-    "extraction_evidence_embedding",
-)
-
-
 def _validated_top_k(top_k: int) -> int | None:
     if top_k <= 0:
         print("--top-k must be a positive integer", file=sys.stderr)
         return None
     return top_k
-
-
-def _query_embedding(settings: Settings, term: str) -> list[float] | None:
-    """Embed a query term via the shared embedder seam; ``None`` when unavailable."""
-    embedder = _build_embedder(settings)
-    vector = embedder.embed(term) if embedder is not None else None
-    return list(vector) if vector is not None else None
-
-
-def _similarity_rows(graph: _Neo4jQueryGraph, index: str, embedding, limit: int):
-    return graph.rows(
-        "CALL db.index.vector.queryNodes($index, $limit, $embedding) "
-        "YIELD node, score "
-        "RETURN elementId(node) AS element_id, labels(node)[0] AS label, "
-        "node.name AS name, node.type AS type, "
-        "node.relation AS relation, node.evidence AS evidence, "
-        "node.source_ref AS source_ref, node.confidence AS confidence, score "
-        "ORDER BY score DESC",
-        index=index, limit=limit, embedding=embedding,
-    )
 
 
 def _render_search_results_markdown(header: str, results: list[dict]) -> None:
@@ -143,160 +92,67 @@ def query_entity_command(settings: Settings, term: str, top_k: int, output_forma
     """Vector-similarity search over :Entity.embedding (replaces fan-out seeding)."""
     if _validated_top_k(top_k) is None:
         return 2
-    graph = _Neo4jQueryGraph(settings)
+    driver = _driver(settings)
     try:
-        embedding = _query_embedding(settings, term)
-        if embedding is None:
-            print("Embedder unavailable; cannot embed the query term.", file=sys.stderr)
-            return 1
-        rows = _similarity_rows(graph, "entity_embedding", embedding,
-                                _VECTOR_SEARCH_FETCH_LIMIT)
-        results = [row for row in rows if float(row["score"]) >= settings.query_seed_similarity][:top_k]
-        for row in results:
-            row.pop("label", None)
-            row.pop("relation", None)
-            row.pop("evidence", None)
-            row.pop("source_ref", None)
-            row.pop("confidence", None)
+        queries = GraphQueries(driver, settings.database, _build_embedder(settings),
+                               seed_similarity=settings.query_seed_similarity)
+        results = queries.search_entities(term, top_k)
         if output_format == "json":
             print(json.dumps({"query": term, "results": results}))
         else:
             _render_search_results_markdown(f"Entities matching: {term}", results)
+    except EmbedderUnavailable as error:
+        print(error, file=sys.stderr)
+        return 1
     except Exception as error:
         print(f"Neo4j query failed: {error}", file=sys.stderr)
         return 1
     finally:
-        graph.close()
+        driver.close()
     return 0
-
-
-_EVENT_NEIGHBOR_CLAUSE = (
-    "OPTIONAL MATCH (subject:Entity)-[subject_edge]->(node) "
-    "OPTIONAL MATCH (node)-[object_edge]->(object:Entity) "
-)
-
-
-def _event_search_rows(graph: _Neo4jQueryGraph, embedding, limit: int) -> list[dict]:
-    """Search the ExtractionEvent evidence index; hits carry entity wiring."""
-    merged: list[dict] = []
-    for index in _EVIDENCE_VECTOR_INDEXES:
-        merged.extend(graph.rows(
-            "CALL db.index.vector.queryNodes($index, $limit, $embedding) "
-            "YIELD node, score "
-            "WITH node, score, labels(node)[0] AS label "
-            + _EVENT_NEIGHBOR_CLAUSE +
-            "RETURN elementId(node) AS element_id, label, "
-            "coalesce(node.relation, '') AS relation, "
-            "coalesce(node.evidence, '') AS evidence, "
-            "coalesce(node.source_ref, '') AS source_ref, "
-            "coalesce(node.confidence, 0.0) AS confidence, score, "
-            "elementId(subject) AS subject_id, subject.name AS subject_name, "
-            "subject.type AS subject_type, type(subject_edge) AS subject_edge, "
-            "elementId(object) AS object_id, object.name AS object_name, "
-            "object.type AS object_type, type(object_edge) AS object_edge",
-            index=index, limit=limit, embedding=embedding,
-        ))
-    return merged
-
-
-def _event_result(row: dict) -> dict:
-    subject = ({"element_id": row["subject_id"], "name": row["subject_name"],
-                "type": row["subject_type"], "edge": row.get("subject_edge") or ""}
-               if row.get("subject_id") else None)
-    object_node = ({"element_id": row["object_id"], "name": row["object_name"],
-                    "type": row["object_type"], "edge": row.get("object_edge") or ""}
-                   if row.get("object_id") else None)
-    return {
-        "element_id": row["element_id"],
-        "label": row["label"],
-        "relation": row["relation"],
-        "evidence": row["evidence"],
-        "source_ref": row["source_ref"],
-        "confidence": float(row["confidence"]),
-        "score": float(row["score"]),
-        "subject": subject,
-        "object": object_node,
-    }
 
 
 def query_event_command(settings: Settings, term: str, top_k: int, output_format: str) -> int:
     """Vector-similarity search over ExtractionEvent evidence embeddings."""
     if _validated_top_k(top_k) is None:
         return 2
-    graph = _Neo4jQueryGraph(settings)
+    driver = _driver(settings)
     try:
-        embedding = _query_embedding(settings, term)
-        if embedding is None:
-            print("Embedder unavailable; cannot embed the query term.", file=sys.stderr)
-            return 1
-        rows = _event_search_rows(graph, embedding, _VECTOR_SEARCH_FETCH_LIMIT)
-        results = [_event_result(row) for row in rows
-                   if float(row["score"]) >= settings.query_seed_similarity]
-        results.sort(key=lambda r: -r["score"])
-        results = results[:top_k]
+        queries = GraphQueries(driver, settings.database, _build_embedder(settings),
+                               seed_similarity=settings.query_seed_similarity)
+        results = queries.search_events(term, top_k)
         if output_format == "json":
             print(json.dumps({"query": term, "results": results}))
         else:
             _render_search_results_markdown(f"Events matching: {term}", results)
+    except EmbedderUnavailable as error:
+        print(error, file=sys.stderr)
+        return 1
     except Exception as error:
         print(f"Neo4j query failed: {error}", file=sys.stderr)
         return 1
     finally:
-        graph.close()
+        driver.close()
     return 0
-
-
-def _entity_show_results(graph: _Neo4jQueryGraph, element_id: str, mode: str) -> list[dict]:
-    """Read one entity's links by mode: entities, states, or events."""
-    if mode == "states":
-        query = (
-            "MATCH (e:Entity) WHERE elementId(e) = $eid "
-            "MATCH (e)-[:HAS_STATE_EVENT]->(s:StateEvent) "
-            "RETURN elementId(s) AS element_id, s.state_key AS state_key, "
-            "coalesce(s.value, '') AS value, coalesce(s.unit, '') AS unit, "
-            "coalesce(s.as_of, '') AS as_of, coalesce(s.confidence, 0.0) AS confidence, "
-            "coalesce(s.source_ref, '') AS source_ref "
-            "ORDER BY state_key"
-        )
-    elif mode == "events":
-        query = (
-            "MATCH (e:Entity) WHERE elementId(e) = $eid "
-            "MATCH (e)-[r]-(ev) WHERE ev:ExtractionEvent OR ev:StateEvent "
-            "RETURN DISTINCT elementId(ev) AS element_id, labels(ev)[0] AS label, "
-            "type(r) AS relation, coalesce(ev.raw_relation, '') AS raw_relation, "
-            "coalesce(ev.evidence, '') AS evidence, "
-            "coalesce(ev.source_ref, '') AS source_ref, "
-            "coalesce(ev.confidence, 0.0) AS confidence "
-            "ORDER BY relation, source_ref"
-        )
-    else:
-        query = (
-            "MATCH (e:Entity) WHERE elementId(e) = $eid "
-            "MATCH (e)-[r]-(n:Entity) "
-            "RETURN DISTINCT type(r) AS relation, "
-            "CASE WHEN startNode(r) = e THEN 'outgoing' ELSE 'incoming' END AS direction, "
-            "elementId(n) AS element_id, n.name AS name, n.type AS type "
-            "ORDER BY relation, direction, name"
-        )
-    return graph.rows(query, eid=element_id)
 
 
 def entity_show_command(settings: Settings, element_id: str, state: bool, event: bool,
                         output_format: str) -> int:
     """List an entity's linked entities, state rows, or ledger events by elementId."""
     mode = "states" if state else "events" if event else "entities"
-    graph = _Neo4jQueryGraph(settings)
+    driver = _driver(settings)
     try:
-        if not graph.rows("MATCH (e:Entity) WHERE elementId(e) = $eid "
-                          "RETURN elementId(e) AS element_id", eid=element_id):
-            print(f"Entity not found: {element_id}", file=sys.stderr)
-            return 1
-        results = _entity_show_results(graph, element_id, mode)
+        queries = GraphQueries(driver, settings.database, None,
+                               seed_similarity=settings.query_seed_similarity)
+        results = queries.entity_view(element_id, mode)
+    except EntityNotFound as error:
+        print(error, file=sys.stderr)
+        return 1
     except Exception as error:
         print(f"Neo4j query failed: {error}", file=sys.stderr)
         return 1
     finally:
-        graph.close()
+        driver.close()
     if output_format == "json":
         print(json.dumps({"element_id": element_id, "mode": mode, "results": results}))
     else:
@@ -722,7 +578,7 @@ def provenance_command(settings: Settings, source_id: str, out=sys.stdout) -> in
     try:
         driver = _driver(settings)
         try:
-            rows = Neo4jGraphWriter(driver, database=settings.database).provenance_for_source(source_id)
+            rows = Neo4jLedger(driver, database=settings.database).provenance_for_source(source_id)
         finally:
             driver.close()
     except Exception as error:
@@ -740,18 +596,9 @@ def provenance_command(settings: Settings, source_id: str, out=sys.stdout) -> in
 
 
 def _build_fact_check_seams(settings: Settings):
-    """Real fact-check seams: writer, DuckDuckGo searcher, local verdict LLM."""
-    from .factcheck import HtmlWebSearcher, LocalVerdictLLM
-    from .llm_gateway import OpenAICompatibleMessagesClient
-
+    """Real fact-check seams: driver, ledger, DuckDuckGo searcher, local verdict LLM."""
     driver = _driver(settings)
-    writer = Neo4jGraphWriter(driver, database=settings.database)
-    messages = OpenAICompatibleMessagesClient(
-        base_url=settings.llm_base_url, model=settings.llm_model,
-        api_key="local-placeholder",
-    )
-    llm = LocalVerdictLLM(messages, model=settings.llm_model)
-    return driver, writer, HtmlWebSearcher(), llm
+    return (driver, *runtime.build_fact_check(settings, driver))
 
 
 def fact_check_command(
