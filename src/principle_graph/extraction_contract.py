@@ -25,6 +25,14 @@ AS_OF_DESCRIPTION = (
     "2026-09-01T00:00:00Z. Choose the best value the source supports; for a "
     "period (month, quarter, season, year) give its first instant."
 )
+# How every surface that dates a measurement anchors relative time.
+AS_OF_ANCHOR_RULE = (
+    "publication_date is when the source was published, not necessarily when its "
+    "measurements held. Resolve relative expressions (\"last year\", \"two months "
+    "ago\") against publication_date, never against today's date. Take the year of "
+    "a bare month from the surrounding narrative; do not simply pair it with the "
+    "publication year. When publication_date is unknown, do not assume one."
+)
 # A full calendar date, optionally with a time and offset. Month-only and
 # year-only spellings are excluded here: the model picks the day, not the code.
 _ISO_DATETIME = re.compile(
@@ -48,6 +56,11 @@ def parse_as_of(value: Any) -> datetime | None:
         return parsed.astimezone(timezone.utc)
     except (ValueError, OverflowError):
         return None
+
+
+def publication_date(value: Any) -> str:
+    """``YYYY-MM-DD`` for an ISO 8601 date or datetime, else ``""`` (unknown)."""
+    return value.strip()[:10] if parse_as_of(value) else ""
 
 
 def format_as_of(instant: datetime) -> str:

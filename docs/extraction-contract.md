@@ -186,8 +186,9 @@ gate's failure stance); it never silently degrades to unguarded writes.
 
 ## Extraction prompt contract
 
-The extraction worker receives exactly one chunk, the chunk metadata, and (when the
-scan produced them) the verb menu and entity roster. Its system instructions are:
+The extraction worker receives exactly one chunk, the chunk metadata (including the
+source's `publication_date`), and (when the scan produced them) the verb menu and
+entity roster. Its system instructions are:
 
 1. Extract only relationships and measurements explicitly asserted or reasonably
    implied by this chunk.
@@ -204,8 +205,20 @@ scan produced them) the verb menu and entity roster. Its system instructions are
 7. Set confidence for this extraction event only. Ambiguity lowers confidence; it does
    not justify guessing.
 8. Give a state's `as_of` as an ISO 8601 datetime judged from the chunk, its section
-   path and source reference; omit the measurement if they give no basis for even a year.
+   path, source reference and publication date; omit the measurement if they give no
+   basis for even a year. Resolve relative expressions ("last year") against the
+   publication date, never today's date, and take the year of a bare month from the
+   surrounding narrative rather than pairing it with the publication year.
 9. Include `domain` only when the chunk itself grounds the claim in a topic area.
+
+### Publication date
+
+Chunks are extracted in isolation, so the anchor for relative time is read once per
+source, before extraction: one `report_publication_date` call over the file name and
+the document's opening. `pg ingest --published YYYY-MM-DD` overrides it. The same
+value goes into every chunk prompt and into mis-shape dispatch. When neither source
+gives a date it is sent as `unknown`; today's date is never substituted. The model
+still chooses each `as_of`; no code computes event dates.
 
 The caller must reject malformed calls before resolution and retain the original chunk
 for review. This is an enforceable structural/grounding boundary, not a guarantee that

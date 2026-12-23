@@ -124,6 +124,21 @@ file inside the folder is skipped with a stderr notice and the rest continue.
 Source references stay keyed by filename, so `keep-first` repeat mode works
 across re-ingests of the same folder.
 
+### Publication date
+
+Phrases such as "last year" or "in May" are dated against the source's publication
+date. `pg ingest` asks the model to read it from the document once and prints it in
+the end-of-run transcript. Supply or correct it with `--published`:
+
+```sh
+pg ingest path/to/source.md --published 2026-09-01
+```
+
+The value must be an ISO 8601 date, and applies to every file of a folder ingest.
+If no date is found the transcript says `publication date: unknown`; today's date is
+never used in its place. Under the default `keep-first` repeat mode, rows already in
+the ledger keep their old `as_of`; pass `--repeat-mode refresh` to replace them.
+
 ### Mode-2 review interaction
 
 By default the final Graph delta review is **interactive**: the delta is printed

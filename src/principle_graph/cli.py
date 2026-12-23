@@ -13,7 +13,8 @@ from pathlib import Path
 from typing import Callable
 
 from .config import Settings
-from .extraction import SequentialExtractor
+from .extraction import SequentialExtractor, read_publication_date
+from .extraction_contract import publication_date
 from .factcheck import fact_check_notice, fact_check_rows
 from .label_registry import (
     default_entity_registry_path,
@@ -481,6 +482,8 @@ def build_orchestrator(settings: Settings, repeat_mode: str | None = None,
         entity_registry=entity_registry,
         dispatcher=_dispatcher_for(settings, no_novelty_filter=False),
         scanner=scanner,
+        date_reader=lambda chunks, source_id: read_publication_date(
+            chunks, messages, model=settings.llm_model, source_id=source_id),
     )
     return orchestrator, driver
 
@@ -609,6 +612,7 @@ def ingest_command(
     out=sys.stdout,
     repeat_mode: str | None = None,
     no_novelty_filter: bool = False,
+    published: str | None = None,
 ) -> int:
     """Pre-flight, run the orchestrator, and emit the end-of-run stats block.
 
@@ -640,6 +644,10 @@ def ingest_command(
         )
     except ValueError as error:
         print(f"Invalid repeat mode: {error}", file=sys.stderr)
+        return 2
+    if published is not None and not publication_date(published):
+        print(f"Invalid --published: {published!r} is not an ISO 8601 date (YYYY-MM-DD)",
+              file=sys.stderr)
         return 2
     path = Path(source_path)
     if not path.exists():
@@ -681,6 +689,7 @@ def ingest_command(
     # set on the composed orchestrator so patched build_orchestrator fakes in
     # tests keep their signature.
     orchestrator.dispatcher = _dispatcher_for(settings, no_novelty_filter)
+    orchestrator.published = publication_date(published)
     if input_fn is not None:
         review_input: Callable[[str], str] = input_fn
     elif yes:
@@ -1087,7 +1096,12 @@ def build_parser() -> argparse.ArgumentParser:
                         help="skip the Jev novelty gate (ADR-0006) for bulk "
                              "re-ingests and backfills; default gate requires "
                              "OPENROUTER_API_KEY")
+    ingest.add_argument("--published", default=None, metavar="YYYY-MM-DD",
+                        help="publication date that relative as_of expressions are "
+                             "resolved against; by default it is read from the "
+                             "document. Applies to every file of a folder ingest.")
     ingest.set_defaults(handler=lambda a: ingest_command(Settings.from_env(), a.path, yes=a.yes,
+                                                       published=a.published,
                                                        repeat_mode=a.repeat_mode,
                                                        no_novelty_filter=a.no_novelty_filter))
     migrate = subparsers.add_parser(

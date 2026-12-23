@@ -49,8 +49,8 @@ def test_extracts_chunks_sequentially_and_stages_valid_candidates():
     assert [c["subject"] for c in run.candidates] == ["rates"]
     assert run.completed_chunks == ["chunk-1", "chunk-2"]
     assert [call["messages"][0]["content"] for call in client.calls] == [
-        "Extract from this chunk.\n\nsource_ref: book:chunk-1\nchunk_id: chunk-1\nsection_path: One\n\nchunk text:\n# One\nrates reduce borrowing.",
-        "Extract from this chunk.\n\nsource_ref: book:chunk-2\nchunk_id: chunk-2\nsection_path: Two\n\nchunk text:\n# Two\ninflation follows.",
+        "Extract from this chunk.\n\nsource_ref: book:chunk-1\nchunk_id: chunk-1\nsection_path: One\npublication_date: unknown\n\nchunk text:\n# One\nrates reduce borrowing.",
+        "Extract from this chunk.\n\nsource_ref: book:chunk-2\nchunk_id: chunk-2\nsection_path: Two\npublication_date: unknown\n\nchunk text:\n# Two\ninflation follows.",
     ]
     assert client.calls[0]["tools"] == [PROPOSE_TRIPLE_TOOL, PROPOSE_STATE_TOOL]
 

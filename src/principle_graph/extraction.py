@@ -5,10 +5,12 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol, Sequence
 
 from .extraction_contract import (
+    AS_OF_ANCHOR_RULE,
     AS_OF_DESCRIPTION,
     LABEL_PATTERN,
     Chunk,
     ContractError,
+    publication_date,
     validate_state,
     validate_triple,
 )
@@ -65,6 +67,29 @@ PROPOSE_STATE_TOOL: dict[str, Any] = {
     },
 }
 
+PUBLICATION_DATE_TOOL: dict[str, Any] = {
+    "name": "report_publication_date",
+    "description": "Report when the supplied document was published.",
+    "input_schema": {
+        "type": "object",
+        "properties": {"published": {
+            "type": "string",
+            "description": "YYYY-MM-DD, or an empty string when the document does not say.",
+        }},
+        "required": ["published"],
+        "additionalProperties": False,
+    },
+}
+
+PUBLICATION_DATE_PROMPT = """Report when this document was published, from what it
+states about itself: masthead, issue line, dateline, byline or file name. For a
+month, season or year, give its first day. Events the text mentions are not its
+publication date, and neither is today's date. If the document does not say,
+report an empty string."""
+
+# The masthead or dateline sits at the start of a document.
+_DATE_EXCERPT_CHARS = 4000
+
 SYSTEM_PROMPT = """You extract relationship candidates and entity measurements from exactly one supplied source chunk.
 Extract only relationships explicitly asserted or reasonably implied by that chunk.
 Do not use general or outside knowledge. If a field cannot be grounded in the chunk,
@@ -96,9 +121,13 @@ ratings, rates, volumes, levels such as "elevated"): quantities and measurements
 route to propose_state, the entity carries the state, and the measurement never
 becomes its own node or endpoint. Use the chunk's source_ref verbatim.
 A state's as_of is an ISO 8601 datetime in UTC (2026-09-01T00:00:00Z), never prose such
-as "May" or "Autumn 2026". Judge the best value from the chunk, its section_path and
-source_ref, and use the first instant of a period; if they give no basis for even a
-year, omit the measurement.
+as "May" or "Autumn 2026". Judge the best value from the chunk, its section_path,
+source_ref and publication_date, and use the first instant of a period; if they give no
+basis for even a year, omit the measurement.
+""" + AS_OF_ANCHOR_RULE + """
+Example: a report published 2031-03-10 says "The ferry line was sold last year. Fares
+rose in June and two routes closed in August." The narrative is about 2030, so the fare
+rise is 2030-06-01 and the closures are 2030-08-01, not 2031.
 There is no cap on how many candidates you may propose for a chunk; propose every
 grounded candidate. Confidence is for this extraction event only; ambiguity lowers it.
 Include domain only when the chunk itself grounds the claim in a topic area —
@@ -121,6 +150,26 @@ class ExtractionRun:
     completed_chunks: list[str] = field(default_factory=list)
 
 
+def read_publication_date(chunks: Sequence[Chunk], client: MessagesClient, *,
+                          model: str, source_id: str) -> str:
+    """The date the document says it was published (``YYYY-MM-DD``), or ``""``."""
+    excerpt = "\n\n".join(chunk.text for chunk in chunks)[:_DATE_EXCERPT_CHARS]
+    response = client.create(
+        model=model,
+        system=PUBLICATION_DATE_PROMPT,
+        max_tokens=4096,
+        tools=[PUBLICATION_DATE_TOOL],
+        tool_choice={"type": "tool", "name": PUBLICATION_DATE_TOOL["name"]},
+        messages=[{"role": "user",
+                   "content": f"file name: {source_id}\n\ndocument opening:\n{excerpt}"}],
+    )
+    for block in SequentialExtractor._tool_blocks(response):
+        value = getattr(block, "input", None)
+        if getattr(block, "name", None) == PUBLICATION_DATE_TOOL["name"] and isinstance(value, dict):
+            return publication_date(value.get("published"))
+    return ""
+
+
 class SequentialExtractor:
     """Process chunks in order, retaining only structurally valid tool calls."""
 
@@ -130,7 +179,7 @@ class SequentialExtractor:
         self.system = system
 
     def run(self, chunks: Sequence[Chunk], *, verb_menu: Sequence[str] = (),
-            entity_roster: Sequence[str] = ()) -> ExtractionRun:
+            entity_roster: Sequence[str] = (), published: str = "") -> ExtractionRun:
         # Issue #102: the two-pass scan's verb menu + entity roster ride every
         # chunk prompt; empty menus render the pre-scan prompt unchanged.
         scratch = ExtractionRun()
@@ -142,7 +191,8 @@ class SequentialExtractor:
                 tools=[PROPOSE_TRIPLE_TOOL, PROPOSE_STATE_TOOL],
                 tool_choice={"type": "auto"},
                 messages=[{"role": "user", "content": self._chunk_prompt(
-                    chunk, verb_menu=verb_menu, entity_roster=entity_roster)}],
+                    chunk, verb_menu=verb_menu, entity_roster=entity_roster,
+                    published=published)}],
             )
             for block in self._tool_blocks(response):
                 name = getattr(block, "name", None)
@@ -169,12 +219,13 @@ class SequentialExtractor:
 
     @staticmethod
     def _chunk_prompt(chunk: Chunk, *, verb_menu: Sequence[str] = (),
-                      entity_roster: Sequence[str] = ()) -> str:
+                      entity_roster: Sequence[str] = (), published: str = "") -> str:
         metadata = f"source_ref: {chunk.source_ref}\nchunk_id: {chunk.id}"
         if chunk.section_path:
             metadata += f"\nsection_path: {' / '.join(chunk.section_path)}"
         if chunk.pages:
             metadata += f"\npages: {', '.join(map(str, chunk.pages))}"
+        metadata += f"\npublication_date: {published or 'unknown'}"
         # Issue #102 injection point (PRD #95 Handoffs): after the metadata
         # block, before `chunk text:`.
         sections = ""
@@ -200,4 +251,6 @@ def extract_chunks(chunks: Sequence[Chunk], client: MessagesClient, **kwargs: An
     """Convenience wrapper for a single sequential extraction session."""
     menu = kwargs.pop("verb_menu", ())
     roster = kwargs.pop("entity_roster", ())
-    return SequentialExtractor(client, **kwargs).run(chunks, verb_menu=menu, entity_roster=roster)
+    published = kwargs.pop("published", "")
+    return SequentialExtractor(client, **kwargs).run(
+        chunks, verb_menu=menu, entity_roster=roster, published=published)
