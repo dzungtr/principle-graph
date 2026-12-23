@@ -173,8 +173,10 @@ def read_publication_date(chunks: Sequence[Chunk], client: MessagesClient, *,
 class SequentialExtractor:
     """Process chunks in order, retaining only structurally valid tool calls."""
 
-    def __init__(self, client: MessagesClient, *, model: str = "claude-sonnet-4-20250514", system: str = SYSTEM_PROMPT) -> None:
+    def __init__(self, client: MessagesClient, *, model: str = "claude-sonnet-4-20250514", system: str = SYSTEM_PROMPT,
+                 max_tokens: int = 16384) -> None:
         self.client = client
+        self.max_tokens = max_tokens
         self.model = model
         self.system = system
 
@@ -191,7 +193,7 @@ class SequentialExtractor:
             response = self.client.create(
                 model=self.model,
                 system=self.system,
-                max_tokens=16384,
+                max_tokens=self.max_tokens,
                 tools=[PROPOSE_TRIPLE_TOOL, PROPOSE_STATE_TOOL],
                 tool_choice={"type": "auto"},
                 messages=[{"role": "user", "content": self._chunk_prompt(

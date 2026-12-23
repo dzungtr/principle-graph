@@ -185,8 +185,8 @@ ambiguity notes, Mode-2 verdict, committed counts, elapsed seconds) it includes
 the v2 pipeline stages:
 
 - **Scan calls** — `scan calls: N (consolidation calls: M)` from the two-pass
-  scan: N batched inventory calls plus one clustering consolidation call over
-  the unmatched remainder. Omitted when the scan produced nothing or was not run.
+  scan: N batched inventory calls plus M batched clustering consolidation calls
+  over the unmatched remainder. Omitted when the scan produced nothing or was not run.
 - **Dispatch counts** — `dispatch: N calls, B bypassed, D dropped` with a
   per-step breakdown (`steps: decompose=2, ...`) and one `flagged:` note per
   candidate routed to review. `bypassed` are well-formed triples that skipped
@@ -234,6 +234,15 @@ variables (all optional; defaults shown):
 | --- | --- | --- |
 | `MODEL_GATEWAY_URL` | `http://localhost:8000` | OpenAI-compatible extraction gateway |
 | `LLM_MODEL` / `MODEL_GATEWAY_MODEL` | `z-ai/glm-5.3-flash` | Extraction model id |
+| `MODEL_GATEWAY_API_KEY` | `local-placeholder` | Bearer token sent to the gateway |
+| `PG_LLM_TIMEOUT` | `60` | Seconds a gateway request may sit without receiving data (not a cap on total call time) |
+| `PG_LLM_RETRIES` | `2` | Extra attempts after an unusable reply (truncated, malformed, missing tool call, provider error); HTTP and network errors are not retried |
+| `PG_REASONING_EFFORT` | unset | `reasoning_effort` sent to the gateway: `max`, `xhigh`, `high`, `medium`, `low`, `minimal` or `none`; unset keeps the model's default |
+| `PG_SCAN_MAX_TOKENS` | `16384` | Output token limit per scan call |
+| `PG_CONSOLIDATION_MAX_TOKENS` | `16384` | Output token limit per consolidation call |
+| `PG_EXTRACTION_MAX_TOKENS` | `16384` | Output token limit per extraction call |
+| `PG_SCAN_BATCH_SIZE` | `4` | Chunks per scan call |
+| `PG_CONSOLIDATION_BATCH_SIZE` | `80` | Verb and entity candidates per consolidation call |
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | Local bge-m3 embeddings service |
 | `OLLAMA_MODEL` | `bge-m3` | Embedding model id |
 | `PG_REJECTED_LOG_PATH` | `.pg/rejected.jsonl` | Where review, dispatch and contract rejections are appended |
@@ -246,7 +255,7 @@ the uniqueness constraint plus vector index are present. Failures print the
 remediation command on stderr and exit non-zero:
 
 - **1** — pre-flight failed (`pg check` / `pg init` hint printed)
-- **2** — source path missing, or an invalid `--repeat-mode` / `PG_REPEAT_MODE` value
+- **2** — source path missing, an invalid `--repeat-mode` / `PG_REPEAT_MODE` value, or an invalid LLM setting above
 - **3** — orchestrator error during the run
 - **4** — Mode-2 review rejected the delta (nothing committed, JSONL log appended)
 - **5** — candidates were extracted but the extraction contract rejected every one

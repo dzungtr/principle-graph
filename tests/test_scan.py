@@ -349,3 +349,61 @@ def test_scan_staging_writes_to_working_registry(tmp_path, monkeypatch):
     assert "new_verb_one" in doc["proposed"]["labels"]
     # The packaged registry is untouched by staging.
     assert "new_verb_one" not in default_registry_path().read_text(encoding="utf-8")
+
+
+# --- bounded consolidation ----------------------------------------------------
+
+def test_consolidation_is_batched_and_batches_merge(tmp_path):
+    registry_path = _registry(tmp_path)
+    client = FakeClient([
+        _scan_response(verbs=["arms", "Arms", "bans"],
+                       entities=[{"name": "BOJ", "entity_type": "organization"},
+                                 {"name": "Nichigin", "entity_type": "organization"},
+                                 {"name": "BOJ", "entity_type": "organization"}]),
+        _cluster_response(verbs=[{"canonical": "arms", "aliases": []},
+                                 {"canonical": "bans", "aliases": []}]),
+        _cluster_response(entities=[{"canonical": "Bank of Japan", "entity_type": "organization",
+                                     "aliases": ["BOJ"]}]),
+        _cluster_response(entities=[{"canonical": "bank of japan", "entity_type": "organization",
+                                     "aliases": ["Nichigin"]}]),
+    ])
+    result = scan_source(
+        _chunks(), client, consolidation_batch_size=1 + 1,
+        relation_registry=load_label_registry(registry_path), registry_path=registry_path,
+    )
+    sent = [call["messages"][0]["content"] for call in client.calls[1:]]
+    # Duplicates are dropped before batching; no call carries more than two candidates.
+    assert [text.count("\n- ") - text.count("- (none)") for text in sent] == [2, 2]
+    assert result.consolidation_calls == 2
+    assert result.verb_menu == ("arms", "bans")
+
+
+def test_entity_clustered_in_two_batches_merges_aliases(tmp_path):
+    client = FakeClient([
+        _scan_response(entities=[{"name": "BOJ", "entity_type": "organization"},
+                                 {"name": "Nichigin", "entity_type": "organization"}]),
+        _cluster_response(entities=[{"canonical": "Bank of Japan", "entity_type": "organization",
+                                     "aliases": ["BOJ"]}]),
+        _cluster_response(entities=[{"canonical": "bank of japan", "entity_type": "organization",
+                                     "aliases": ["Nichigin"]}]),
+    ])
+    registry_path = _registry(tmp_path)
+    result = scan_source(
+        _chunks(), client, consolidation_batch_size=1,
+        relation_registry=load_label_registry(registry_path), registry_path=registry_path,
+    )
+    assert result.entity_roster == (
+        RosterEntry("Bank of Japan", "organization", ("BOJ", "Nichigin")),)
+
+
+def test_scanner_passes_token_limits_and_batch_size(tmp_path):
+    client = FakeClient([_scan_response(verbs=["oddity", "quirk"]),
+                         _cluster_response(), _cluster_response()])
+    registry_path = _registry(tmp_path)
+    result = SourceScanner(
+        client, relation_registry=load_label_registry(registry_path),
+        registry_path=registry_path, scan_max_tokens=100,
+        consolidation_max_tokens=200, consolidation_batch_size=1,
+    ).scan(_chunks())
+    assert [call["max_tokens"] for call in client.calls] == [100, 200, 200]
+    assert result.consolidation_calls == 2
