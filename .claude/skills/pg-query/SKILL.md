@@ -1,14 +1,24 @@
 ---
 name: pg-query
-description: Consult the second brain (Principle Graph, via the pg CLI) for direction before researching a topic - what it already holds, which leads to follow and what is missing - then combine that with model knowledge. Written so a low-tier model can follow it. Use before research or an open question, or when the user runs /pg-query.
-argument-hint: "<topic> [--top-k N] [--depth N]"
+description: Query the second brain (Principle Graph, via the pg CLI) and fuse it with model knowledge. Invoke automatically, without being asked, whenever a question or research task may touch knowledge held in the graph - world events, politics, economy, policy, deals, defence, trade - and before any web research on such a topic. Answer mode writes a paragraph; direction mode lists what to research. Also runs on /pg-query.
+argument-hint: "<topic> [--mode answer|direction] [--top-k N] [--depth N]"
 ---
 
 # pg-query
 
-The graph is a second brain: it gives **direction**, not the final answer. Use it
-to decide what to research, then add your own knowledge. A thin or empty result
-is still useful, because it shows where to look elsewhere.
+The graph is a second brain. Gather what it holds on a topic, then fuse that with
+your own knowledge. A thin or empty result is still useful, because it shows
+where to look elsewhere.
+
+## Modes
+
+| Mode | Use when | Output |
+|---|---|---|
+| `answer` (default) | a question needs an answer | a well-written paragraph |
+| `direction` | research or planning comes next | bullet points of what to research |
+
+Use `--mode` when given; otherwise choose from the request. Both modes run steps
+1 to 5 and differ only in step 6.
 
 Read only: never run `pg ingest`, `pg reset`, `pg init` or any backfill command.
 
@@ -82,22 +92,28 @@ Search always returns something, so judge each quote and state: does it actually
 say something about the topic? Drop the rest. Entity names are only for ideas:
 a name is a possible lead, not a claim.
 
-## Step 6: write the brief
+## Step 6: write the result
 
-Use exactly these headings.
+Use **everything relevant** from the steps before. There is no limit on length or
+on the number of points.
 
-1. **Coverage:** full, partial or none.
-2. **What the second brain holds:** up to 8 points, each tagged `[graph]` with
-   its source.
-3. **Directions to research:** 3 to 5 questions. Base each on a graph lead (a
-   quote, state or entity) or on a gap, and say which.
-4. **From my own knowledge:** what you can add, each tagged `[own]`, unverified
-   and possibly out of date.
-5. **Where they differ:** conflicts between the two, or "none seen".
+### Answer mode
+
+Fuse what the graph holds with your own knowledge into a nice, readable
+paragraph that answers the question. Use more paragraphs if the material needs
+them. Make clear in the wording which statements come from the graph and which
+from your own knowledge, and say where the graph is silent or the two disagree.
+
+### Direction mode
+
+Write bullet points of directions for research. Base each on a graph lead (a
+quote, state or entity) or on a gap, say which, and add what your own knowledge
+suggests looking for.
 
 ## Rules
 
-- Never present your own knowledge as graph content.
+- Never present your own knowledge as graph content. It is unverified and may be
+  out of date.
 - Dates come from the extraction model and can be wrong. Check them against the
   quote.
-- Do not research further unless asked. The brief is the result.
+- Do not research further unless asked.
