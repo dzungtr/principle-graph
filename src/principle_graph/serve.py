@@ -214,6 +214,12 @@ def build_server(services: Services) -> MCPServer:
 
         Ingests run one at a time, so a call may wait. Cancelling before the
         commit stage writes nothing to the graph.
+
+        The returned lists and committed_* counts describe the proposed delta,
+        not a diff of the graph. new_entities includes entities that already
+        existed. Relations are as extracted and may be stored under another
+        name or direction. A resend can list edges or confidence changes
+        although the stored claims were left alone.
         """
         try:
             return await run_long(

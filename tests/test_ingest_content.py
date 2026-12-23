@@ -374,6 +374,12 @@ def test_the_tool_is_a_write_and_warns_the_agent():
     assert "one stable source_id per document" in description
     assert "inflates confidence" in description
     assert "commits immediately and cannot be undone" in description
+    for caveat in (
+            "describe the proposed delta, not a diff of the graph",
+            "new_entities includes entities that already existed",
+            "may be stored under another name or direction",
+            "can list edges or confidence changes although the stored claims were left alone"):
+        assert caveat in description
     assert tool.input_schema["required"] == ["content", "source_id"]
     assert tool.input_schema["properties"]["repeat_mode"]["enum"] == [
         "keep-first", "refresh"]
