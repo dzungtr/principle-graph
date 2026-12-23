@@ -37,6 +37,8 @@ class StateEvent:
     # Set at the write boundary when the key is not in the state registry —
     # unknown keys pass flagged, never rejected (PRD #95 never-reject stance).
     unknown_key: bool = False
+    # Name embedding for the state's entity; not part of the ledger row.
+    entity_embedding: tuple[float, ...] | None = None
 
     def __post_init__(self) -> None:
         if not 0.0 <= float(self.confidence) <= 1.0:

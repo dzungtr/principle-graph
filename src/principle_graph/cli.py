@@ -808,6 +808,28 @@ def backfill_evidence_command(settings: Settings, out=sys.stdout) -> int:
     return 0
 
 
+def backfill_entity_embeddings_command(settings: Settings, out=sys.stdout) -> int:
+    """Embed entities that have no embedding."""
+    try:
+        driver = _driver(settings)
+        try:
+            report = Neo4jGraphWriter(
+                driver, database=settings.database,
+                evidence_embedder=_build_embedder(settings),
+            ).backfill_entity_embeddings()
+        finally:
+            driver.close()
+    except Exception as error:  # CLI should provide a useful failure without a traceback.
+        print(f"Entity backfill failed: {error}", file=sys.stderr)
+        return 1
+    print(
+        "Entity backfill complete: "
+        + ", ".join(f"{key}={value}" for key, value in report.items()),
+        file=out,
+    )
+    return 0
+
+
 def promote_verbs_command(settings: Settings, apply: bool, out=sys.stdout) -> int:
     """Fold staged verbs from the working registry into the packaged registry.
 
@@ -1125,6 +1147,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     backfill_ev.set_defaults(
         handler=lambda: backfill_evidence_command(Settings.from_env()))
+    backfill_entity = subparsers.add_parser(
+        "backfill-entity-embeddings",
+        help="embed entities that have no name embedding",
+        description=(
+            "Idempotent backfill: every Entity without an embedding gets one from "
+            "its name via the local Ollama bge-m3 embedder (ADR-0001), so "
+            "`pg query entity` and semantic resolution can see it. Entities whose "
+            "embedding request fails are counted as skipped and picked up on the "
+            "next run."
+        ),
+    )
+    backfill_entity.set_defaults(
+        handler=lambda: backfill_entity_embeddings_command(Settings.from_env()))
     normalize = subparsers.add_parser(
         "normalize-relations",
         help="re-canonicalize ledger relations through the relation registry (ADR-0003)",
@@ -1209,7 +1244,7 @@ def build_parser() -> argparse.ArgumentParser:
         handler=lambda args: reset_command(Settings.from_env(), yes=args.yes)
     )
     for sub in (check, init, query, ingest, migrate, backfill, provenance,
-                normalize, factcheck, reset, entity):
+                backfill_entity, normalize, factcheck, reset, entity):
         handler = sub._defaults.get("handler")
         if handler is not None:
             params = len(inspect.signature(handler).parameters)

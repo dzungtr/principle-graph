@@ -957,6 +957,7 @@ class Neo4jGraphWriter:
     # cannot express composite uniqueness across relationship endpoints.
     _STATE_ROW_MERGE_QUERY = (
         "MERGE (e:Entity {name: $entity, type: $entity_type}) "
+        "SET e.embedding = coalesce(e.embedding, $entity_embedding) "
         "MERGE (e)-[:HAS_STATE_EVENT]->"
         "(s:StateEvent {state_key: $state_key, source_ref: $source_ref}) "
         "ON CREATE SET s.value = $value, s.unit = $unit, s.as_of = $as_of, "
@@ -993,6 +994,7 @@ class Neo4jGraphWriter:
             as_of=state.as_of, confidence=state.confidence,
             evidence=state.evidence, scope_conditions=state.scope_conditions,
             source_ref=state.source_ref, unknown_key=_unknown,
+            entity_embedding=state.entity_embedding,
         )
         with self.driver.session(database=self.database) as session:
             existing = [
@@ -1021,6 +1023,8 @@ class Neo4jGraphWriter:
                     "confidence": row.confidence, "evidence": row.evidence,
                     "scope_conditions": row.scope_conditions,
                     "evidence_embedding": self._evidence_embedding(row.evidence),
+                    "entity_embedding": (list(row.entity_embedding)
+                                         if row.entity_embedding else None),
                 }
                 if row.source_ref:
                     params["source_id"] = source_id_of(row.source_ref)
@@ -1114,6 +1118,44 @@ class Neo4jGraphWriter:
                     break
         return counts
 
+    _ENTITY_BACKFILL_LOAD = (
+        "MATCH (e:Entity) WHERE e.embedding IS NULL AND coalesce(e.name, '') <> '' "
+        "AND elementId(e) > $after "
+        "RETURN elementId(e) AS element_id, e.name AS name "
+        "ORDER BY element_id LIMIT $batch"
+    )
+    _ENTITY_BACKFILL_SET = (
+        "MATCH (e:Entity) WHERE elementId(e) = $element_id AND e.embedding IS NULL "
+        "SET e.embedding = $embedding"
+    )
+
+    def backfill_entity_embeddings(self, batch: int = 500) -> dict[str, int]:
+        """Embed the names of entities that have no embedding; idempotent."""
+        if self.evidence_embedder is None:
+            raise ValueError("backfill_entity_embeddings requires an evidence_embedder")
+        seen = embedded = 0
+        after = ""
+        while True:
+            with self.driver.session(database=self.database) as session:
+                records = list(session.run(self._ENTITY_BACKFILL_LOAD, after=after, batch=batch))
+                for record in records:
+                    embedding = self.evidence_embedder.embed(record["name"])
+                    if embedding is None:
+                        continue
+                    session.run(
+                        self._ENTITY_BACKFILL_SET,
+                        element_id=record["element_id"],
+                        embedding=list(embedding),
+                    ).consume()
+                    embedded += 1
+            seen += len(records)
+            if len(records) < batch:
+                break
+            # Cursor, not re-query: skipped entities would otherwise repeat forever.
+            after = records[-1]["element_id"]
+        return {"entities_seen": seen, "entities_embedded": embedded,
+                "entities_skipped": seen - embedded}
+
     def states_for(self, name: str) -> list[EntityState]:
         """Current states for one entity, read from the denormalized map."""
         query = ("MATCH (e:Entity {name: $name}) RETURN e.state AS state")
@@ -1189,6 +1231,22 @@ class Neo4jEntityStore:
             "WHERE any(t IN $tokens WHERE t IN split(toLower(e.name), ' ') + coalesce(e.aliases, [])) "
             "OR any(t IN split(toLower(e.name), ' ') + coalesce(e.aliases, []) WHERE t IN $tokens) "
             "RETURN e AS node LIMIT 100"
+        )
+        with self.driver.session(database=self.database) as session:
+            return [_entity(row["node"]) for row in session.run(
+                query, type=entity_type, tokens=tokens)]
+
+    def reorder_candidates(self, name: str, entity_type: str) -> Sequence[Entity]:
+        """Entities with a name or alias containing every word of *name*; the
+        exact reordering check happens in resolution.reordered_form."""
+        tokens = normalize_name(name).split()
+        if len(tokens) < 2:
+            return []
+        query = (
+            "MATCH (e:Entity {type: $type}) "
+            "WHERE any(form IN [e.name] + coalesce(e.aliases, []) "
+            "WHERE all(t IN $tokens WHERE toLower(form) CONTAINS t)) "
+            "RETURN e AS node"
         )
         with self.driver.session(database=self.database) as session:
             return [_entity(row["node"]) for row in session.run(

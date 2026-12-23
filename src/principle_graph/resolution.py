@@ -14,6 +14,14 @@ logger = logging.getLogger(__name__)
 NAME_SIMILARITY = 0.90
 EMBEDDING_SIMILARITY = 0.85
 EMBEDDING_MARGIN = 0.05
+# Stricter than EMBEDDING_SIMILARITY: reordered names score high on shared words alone.
+REORDER_SIMILARITY = 0.95
+# Connectors and prepositions make word order carry direction ("A-B", "food for oil").
+_DIRECTIONAL = re.compile(
+    r"\w\s*[-\u2010-\u2015/>\u2192:]\s*\w|"
+    r"\b(?:of|to|from|for|by|in|on|over|under|with|without|versus|vs|than|against|per)\b",
+    re.IGNORECASE,
+)
 
 
 def normalize_name(value: str) -> str:
@@ -46,6 +54,7 @@ class EntityStore(Protocol):
     def structural_corroboration(self, entity: Entity, neighbors: Sequence[tuple[str, str]]) -> Any: ...
     # Issue #99: containment prefilter + alias accumulation on canonical nodes.
     def containment_candidates(self, name: str, entity_type: str) -> Sequence[Entity]: ...
+    def reorder_candidates(self, name: str, entity_type: str) -> Sequence[Entity]: ...
     def add_alias(self, entity: Entity, alias: str) -> None: ...
 
 
@@ -72,6 +81,21 @@ def containment_matches(name: str, entities: Iterable[Entity]) -> list[Entity]:
         ):
             out.append(entity)
     return out
+
+
+def reordered_form(name: str, entity: Entity) -> str | None:
+    """The entity name or alias made of *name*'s words in a different order."""
+    normalized = normalize_name(name)
+    words = sorted(normalized.split())
+    for form in (entity.name,) + entity.aliases:
+        other = normalize_name(form)
+        if other != normalized and sorted(other.split()) == words:
+            return form
+    return None
+
+
+def is_directional(*names: str) -> bool:
+    return any(_DIRECTIONAL.search(name) for name in names)
 
 
 @dataclass(frozen=True)
@@ -125,7 +149,7 @@ class SessionRegistry:
         normalized = normalize_name(name)
         matches = []
         for entity in self.entities.values():
-            if entity.type != entity_type:
+            if entity.type != entity_type or reordered_form(name, entity):
                 continue
             score = max(SequenceMatcher(None, normalized, normalize_name(n)).ratio()
                         for n in (entity.name,) + entity.aliases)
@@ -137,6 +161,10 @@ class SessionRegistry:
         return containment_matches(name, (
             entity for (key, entity) in self.entities.items() if key[1] == entity_type
         ))
+
+    def reordered_entities(self, name: str, entity_type: str) -> list[Entity]:
+        return [entity for (_, kind), entity in self.entities.items()
+                if kind == entity_type and reordered_form(name, entity)]
 
     def add_alias(self, entity: Entity, alias: str) -> None:
         self.aliases[(normalize_name(alias), entity.type)] = entity
@@ -219,7 +247,19 @@ class EntityResolver:
             return self._queue(candidate, entity_type, source_ref, session_fuzzy)
         if embedding is None and self.embedder is not None:
             embedding = self.embedder.embed(candidate)
-        session_semantic = self.registry.semantic_matches(embedding, entity_type) if embedding is not None else []
+
+        normalized = normalize_name(candidate)
+        exact = list(self.store.find_entities(candidate, entity_type))
+        exact_matches = [e for e in exact if normalize_name(e.name) == normalized or
+                         any(normalize_name(a) == normalized for a in e.aliases)]
+        # Runs before the semantic layers, whose lower threshold would merge
+        # "A-B" into "B-A". An exact store match takes precedence over both.
+        reordered = self._reordered(candidate, entity_type)
+        if reordered and not exact_matches:
+            return self._resolve_reordered(candidate, entity_type, source_ref, embedding, reordered)
+
+        session_semantic = (self.registry.semantic_matches(embedding, entity_type)
+                            if embedding is not None and not reordered else [])
         if session_semantic:
             if len(session_semantic) == 1 or session_semantic[0].score - session_semantic[1].score >= EMBEDDING_MARGIN:
                 alias = self._store_add_alias(session_semantic[0].entity, candidate)
@@ -227,10 +267,6 @@ class EntityResolver:
                                   new_aliases=(alias,) if alias else ())
             return self._queue(candidate, entity_type, source_ref, session_semantic)
 
-        exact = list(self.store.find_entities(candidate, entity_type))
-        normalized = normalize_name(candidate)
-        exact_matches = [e for e in exact if normalize_name(e.name) == normalized or
-                         any(normalize_name(a) == normalized for a in e.aliases)]
         if len(exact_matches) == 1:
             match = ResolutionMatch(exact_matches[0], 1.0, "exact")
             return Resolution("auto-resolve", candidate, entity_type, exact_matches[0], (match,))
@@ -241,6 +277,8 @@ class EntityResolver:
 
         fuzzy = []
         for entity in exact:
+            if reordered_form(candidate, entity):
+                continue
             names = (entity.name,) + entity.aliases
             score = max(SequenceMatcher(None, normalized, normalize_name(n)).ratio() for n in names)
             if score >= NAME_SIMILARITY:
@@ -311,6 +349,36 @@ class EntityResolver:
                          embedding=tuple(embedding) if embedding is not None else None)
         self.registry.add(created)
         return Resolution("create", candidate, entity_type, created)
+
+    def _reordered(self, candidate: str, entity_type: str) -> list[Entity]:
+        """Session and store entities whose words are the candidate's, reordered."""
+        found = {normalize_name(e.name): e for e in getattr(
+            self.store, "reorder_candidates", lambda _n, _t: [])(candidate, entity_type)
+            if reordered_form(candidate, e)}
+        found.update((normalize_name(e.name), e)
+                     for e in self.registry.reordered_entities(candidate, entity_type))
+        return list(found.values())
+
+    def _resolve_reordered(self, candidate: str, entity_type: str, source_ref: str,
+                           embedding: Sequence[float] | None,
+                           entities: Sequence[Entity]) -> Resolution:
+        """Merge only on a single strong, non-directional match; otherwise queue."""
+        matches, mergeable = [], []
+        for entity in entities:
+            other = entity.embedding
+            if other is None and embedding is not None and self.embedder is not None:
+                other = self.embedder.embed(entity.name)
+            score = cosine(embedding, other) if embedding is not None and other else 0.0
+            match = ResolutionMatch(entity, score, "reorder")
+            matches.append(match)
+            if score >= REORDER_SIMILARITY and not is_directional(
+                    candidate, reordered_form(candidate, entity)):
+                mergeable.append(match)
+        if len(mergeable) == 1:
+            alias = self._store_add_alias(mergeable[0].entity, candidate)
+            return Resolution("auto-resolve", candidate, entity_type, mergeable[0].entity,
+                              tuple(matches), new_aliases=(alias,) if alias else ())
+        return self._queue(candidate, entity_type, source_ref, matches)
 
     @staticmethod
     def _evidence_count(evidence: Any) -> int:
