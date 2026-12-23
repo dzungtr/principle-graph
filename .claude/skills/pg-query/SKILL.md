@@ -54,8 +54,9 @@ pg query event "<term>" --top-k <TOP_K>
 pg query entity "<term>" --top-k <TOP_K>
 ```
 
-Each event hit has a quote and two entities (`subject`, `object`) with their
-elementIds. If a command fails, run `pg check`, report the error and stop. Neo4j
+Each event hit has a quote and entity elementIds. An `ExtractionEvent` hit has
+two entities (`subject`, `object`). A `StateEvent` hit has one (`subject`) and
+a state: `state_key`, `value`, `unit`, `as_of`. If a command fails, run `pg check`, report the error and stop. Neo4j
 and Ollama must be running.
 
 Keep the elementIds of entities that bear on the topic. These are level 0.
@@ -83,8 +84,8 @@ for id in <elementId> <elementId>; do
 done
 ```
 
-`pg query event` does not search state rows, so dates, deadlines and figures
-often appear only here.
+`pg query event` returns only the best matching rows. These lists are complete
+for an entity, so more dates, deadlines and figures may appear here.
 
 ## Step 5: keep what is relevant
 

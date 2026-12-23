@@ -64,8 +64,11 @@ pg query entity "interest rates"
 pg query entity "interest rates" --top-k 10 --format json
 ```
 
-Search evidence text across `:ExtractionEvent` ledger rows; each hit carries
-the entity pair it connects:
+Search evidence text across `:ExtractionEvent` and `:StateEvent` ledger rows. A
+relationship hit carries the entity pair it connects. A state hit (a figure,
+date or other fact about one entity) has that entity as `subject`, a null
+`object`, and `state_key`, `value`, `unit` and `as_of`. Each kind is guaranteed
+half of `--top-k` when it has enough matches:
 
 ```sh
 pg query event "rates rising"
@@ -306,7 +309,7 @@ claude mcp add --transport http principle-graph http://127.0.0.1:8420/mcp
 | Tool | Parameters (defaults) | What it does |
 | --- | --- | --- |
 | `search_entities` | `term`, `top_k` (5, max 100) | Find entities by meaning |
-| `search_events` | `term`, `top_k` (5, max 100) | Search claim evidence by meaning |
+| `search_events` | `term`, `top_k` (5, max 100) | Search claim and state evidence by meaning |
 | `get_entity` | `element_id`, `view` (`entities`, `states` or `events`; default `entities`) | One entity's links, state rows or ledger events |
 | `get_provenance` | `source_id`, `offset` (0), `limit` (50, max 100) | Everything one source claimed |
 | `ingest` | `content`, `source_id`, `repeat_mode` (`keep-first` or `refresh`; default `keep-first`) | **Writes:** extract claims and commit them |

@@ -139,6 +139,21 @@ def test_search_events_returns_structured_hits():
     assert (hit["evidence"], hit["confidence"], hit["score"]) == ("rates rose", 0.8, 0.7)
 
 
+def test_search_events_returns_state_hits_with_their_state():
+    state_hit = dict(EVENT_HIT, element_id="4:x:8", label="StateEvent", relation="",
+                     subject_edge="HAS_STATE_EVENT", state_key="rate", value="5",
+                     unit="%", as_of="2020")
+
+    result = _call(_server(_Driver({"state_evidence_embedding": [state_hit]})),
+                   "search_events", {"term": "rates"})
+
+    hit = result.structured_content["results"][0]
+    assert hit["subject"]["edge"] == "HAS_STATE_EVENT"
+    assert hit["object"] is None
+    assert (hit["state_key"], hit["value"], hit["unit"], hit["as_of"]) == (
+        "rate", "5", "%", "2020")
+
+
 @pytest.mark.parametrize(("view", "keyword", "row"), [
     ("entities", "-[r]-(n:Entity)", LINK),
     ("states", "HAS_STATE_EVENT", STATE),

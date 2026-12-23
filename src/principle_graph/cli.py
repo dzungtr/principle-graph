@@ -78,16 +78,24 @@ def _render_search_results_markdown(header: str, results: list[dict]) -> None:
             print(f"- {row['element_id']}  {row['name']} ({row.get('type') or ''}) "
                   f"score={float(row['score']):.4f}")
         else:
-            print(f"- {row['element_id']}  [{row['label']}] relation={row.get('relation') or ''} "
+            relation = f"relation={row['relation']} " if row.get("relation") else ""
+            print(f"- {row['element_id']}  [{row['label']}] {relation}"
                   f"score={float(row['score']):.4f}")
             print(f"    evidence: {row.get('evidence') or ''}")
             print(f"    source_ref: {row.get('source_ref') or ''} "
                   f"confidence={float(row.get('confidence') or 0.0):.2f}")
-            for role in ("subject", "object"):
+            roles = ("subject", "object")
+            if row.get("state_key") is not None:
+                unit = f" {row['unit']}" if row["unit"] else ""
+                print(f"    state: {row['state_key']}={row['value']}{unit} "
+                      f"as_of={row['as_of']}")
+                roles = ("subject",)
+            for role in roles:
                 node = row.get(role)
                 if node:
                     edge = node.get("edge") or ""
-                    print(f"    {role}: {node['element_id']}  {node['name']} "
+                    shown = "entity" if row.get("state_key") is not None else role
+                    print(f"    {shown}: {node['element_id']}  {node['name']} "
                           f"({node.get('type') or ''}) via {edge}")
 
 
@@ -116,7 +124,7 @@ def query_entity_command(settings: Settings, term: str, top_k: int, output_forma
 
 
 def query_event_command(settings: Settings, term: str, top_k: int, output_format: str) -> int:
-    """Vector-similarity search over ExtractionEvent evidence embeddings."""
+    """Vector-similarity search over ledger-row evidence embeddings."""
     if _validated_top_k(top_k) is None:
         return 2
     driver = _driver(settings)
@@ -713,10 +721,12 @@ def build_parser() -> argparse.ArgumentParser:
         "event",
         help="vector-similarity search over evidence embeddings",
         description=(
-            "Embed the search term and rank :ExtractionEvent ledger rows by "
-            "evidence-text similarity over the extraction_evidence_embedding "
-            "index above the PG_QUERY_SEED_SIMILARITY threshold. "
-            "Hits carry the entity pair the row connects."
+            "Embed the search term and rank :ExtractionEvent and :StateEvent "
+            "ledger rows by evidence-text similarity above the "
+            "PG_QUERY_SEED_SIMILARITY threshold. Each kind is guaranteed half "
+            "of --top-k when it has enough matches. Relationship hits carry "
+            "the entity pair; state hits carry one entity, state key, value "
+            "and as_of."
         ),
     )
     qevent.add_argument("term", help="search text embedded and matched against evidence embeddings")

@@ -28,11 +28,13 @@ class EntityNotFound(LookupError):
 VECTOR_SEARCH_FETCH_LIMIT = 100
 ENTITY_VIEWS = ("entities", "states", "events")
 
-# The event search spans the :ExtractionEvent evidence vector index
-# (ADR-0001); StateEvent rows are reached via `pg entity show --state`.
+# The event search spans both ledgers' evidence vector indexes. One embedding
+# model and one similarity function (ADR-0001) make their scores comparable.
 _EVIDENCE_VECTOR_INDEXES = (
     "extraction_evidence_embedding",
+    "state_evidence_embedding",
 )
+_STATE_FIELDS = ("state_key", "value", "unit", "as_of")
 
 _EVENT_NEIGHBOR_CLAUSE = (
     "OPTIONAL MATCH (subject:Entity)-[subject_edge]->(node) "
@@ -47,7 +49,7 @@ def _event_result(row: dict) -> dict:
     object_node = ({"element_id": row["object_id"], "name": row["object_name"],
                     "type": row["object_type"], "edge": row.get("object_edge") or ""}
                    if row.get("object_id") else None)
-    return {
+    result = {
         "element_id": row["element_id"],
         "label": row["label"],
         "relation": row["relation"],
@@ -58,6 +60,25 @@ def _event_result(row: dict) -> dict:
         "subject": subject,
         "object": object_node,
     }
+    if row["label"] == "StateEvent":
+        result.update({field: row[field] for field in _STATE_FIELDS})
+    return result
+
+
+def _balanced_top(results: list[dict], top_k: int) -> list[dict]:
+    """The best ``top_k`` by score, with half reserved for each ledger.
+
+    A kind with fewer than ``top_k // 2`` results leaves its spare slots to the
+    other, so neither state rows nor relationship rows can crowd the other out.
+    """
+    ranked = sorted(results, key=lambda r: -r["score"])
+    states = [r for r in ranked if r["label"] == "StateEvent"]
+    others = [r for r in ranked if r["label"] != "StateEvent"]
+    share = top_k // 2
+    chosen = states[:share] + others[:share]
+    rest = sorted(states[share:] + others[share:], key=lambda r: -r["score"])
+    chosen += rest[:top_k - len(chosen)]
+    return sorted(chosen, key=lambda r: -r["score"])
 
 
 class GraphQueries:
@@ -85,13 +106,16 @@ class GraphQueries:
         return results
 
     def search_events(self, term: str, top_k: int = 5) -> list[dict]:
-        """Ledger rows whose evidence matches, with the entities they connect."""
+        """Ledger rows whose evidence matches, with their entities.
+
+        A relationship row has a ``subject`` and an ``object``. A state row has
+        its one entity as ``subject`` and also carries the state fields.
+        """
         self._check_top_k(top_k)
         rows = self._event_search_rows(self._embed(term), VECTOR_SEARCH_FETCH_LIMIT)
         results = [_event_result(row) for row in rows
                    if float(row["score"]) >= self._seed_similarity]
-        results.sort(key=lambda r: -r["score"])
-        return results[:top_k]
+        return _balanced_top(results, top_k)
 
     def entity_view(self, element_id: str, view: str = "entities") -> list[dict]:
         """One entity's linked entities, state rows, or ledger events."""
@@ -130,7 +154,7 @@ class GraphQueries:
         )
 
     def _event_search_rows(self, embedding, limit: int) -> list[dict]:
-        """Search the ExtractionEvent evidence index; hits carry entity wiring."""
+        """Search the evidence indexes; hits carry entity wiring."""
         merged: list[dict] = []
         for index in _EVIDENCE_VECTOR_INDEXES:
             merged.extend(self._rows(
@@ -143,6 +167,10 @@ class GraphQueries:
                 "coalesce(node.evidence, '') AS evidence, "
                 "coalesce(node.source_ref, '') AS source_ref, "
                 "coalesce(node.confidence, 0.0) AS confidence, score, "
+                "coalesce(node.state_key, '') AS state_key, "
+                "coalesce(node.value, '') AS value, "
+                "coalesce(node.unit, '') AS unit, "
+                "coalesce(node.as_of, '') AS as_of, "
                 "elementId(subject) AS subject_id, subject.name AS subject_name, "
                 "subject.type AS subject_type, type(subject_edge) AS subject_edge, "
                 "elementId(object) AS object_id, object.name AS object_name, "
