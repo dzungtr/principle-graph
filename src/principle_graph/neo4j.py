@@ -4,8 +4,9 @@ from __future__ import annotations
 import json
 import logging
 import re
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Protocol, Sequence
+from typing import Any, Iterator, Protocol, Sequence
 from dataclasses import dataclass
 
 from .label_registry import (
@@ -96,6 +97,46 @@ class EvidenceEmbeddingProvider(Protocol):
     def embed(self, text: str) -> Sequence[float] | None: ...
 
 
+class _Transaction:
+    """Driver stand-in that runs every session on one lazily opened transaction.
+
+    Lazy so nothing is held open while the review waits for a human.
+    """
+
+    def __init__(self, driver: Any, database: str) -> None:
+        self.driver = driver
+        self.database = database
+        self._session: Any = None
+        self._tx: Any = None
+
+    def session(self, database: str | None = None) -> "_Transaction":
+        return self
+
+    def __enter__(self) -> "_Transaction":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def run(self, query: str, **params: Any) -> Any:
+        if self._tx is None:
+            self._session = self.driver.session(database=self.database)
+            self._tx = self._session.__enter__().begin_transaction()
+        return self._tx.run(query, **params)
+
+    def commit(self) -> None:
+        if self._tx is not None:
+            self._tx.commit()
+
+    def close(self) -> None:
+        """Roll back anything uncommitted and release the session."""
+        if self._tx is not None:
+            try:
+                self._tx.close()
+            finally:
+                self._session.__exit__(None, None, None)
+
+
 class Neo4jGraphWriter:
     """GraphWriter seam implementation: entity/edge upserts, get-edge, rejected records."""
 
@@ -155,6 +196,24 @@ class Neo4jGraphWriter:
         # canonicalization so the persisted type always matches what the
         # resolver matched on (issue #99).
         self.entity_registry = entity_registry
+
+    @contextmanager
+    def transaction(self, *joined: Any) -> Iterator[None]:
+        """Make writes by this writer and *joined* stores atomic.
+
+        Commits when the block exits normally; rolls back if it raises.
+        """
+        unit = _Transaction(self.driver, self.database)
+        bound = [(obj, obj.driver) for obj in (self, *joined) if hasattr(obj, "driver")]
+        try:
+            for obj, _driver in bound:
+                obj.driver = unit
+            yield
+            unit.commit()
+        finally:
+            for obj, driver in bound:
+                obj.driver = driver
+            unit.close()
 
     def _canonicalize_for_write(
         self, subject: str, relation: str, object_: str

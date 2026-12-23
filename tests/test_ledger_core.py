@@ -257,7 +257,7 @@ def test_source_id_rejects_refs_without_a_prefix():
 
 
 def test_source_id_rejects_empty_and_malformed_prefixes():
-    for ref in ("", ":chunk-1", "bad id:x", "book 1:x", "   :x"):
+    for ref in ("", ":chunk-1", "bad\nid:x", "   :x"):
         try:
             source_id_of(ref)
         except ValueError:
@@ -271,3 +271,9 @@ def test_domain_is_excluded_from_row_identity():
     base = dict(subject="a", relation="SUPPORTS", object="b",
                 source_ref="s1:c1", confidence=0.5, evidence="w")
     assert LedgerRow(**base, domain="economics").identity == LedgerRow(**base).identity
+
+
+def test_source_id_accepts_ordinary_filenames():
+    for source_id in ("009TooLong - Autumn 2026 - p11-p15.md", "bad id", "(draft) r\u00e9sum\u00e9.pdf",
+                      "\u7d4c\u6e08.md", "_notes, v2 & final.md", "-x.md"):
+        assert source_id_of(f"{source_id}:chunk-1") == source_id

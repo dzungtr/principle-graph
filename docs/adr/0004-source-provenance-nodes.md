@@ -19,6 +19,7 @@ Decision: add one **`:Source` node per source id** — the `source_ref` prefix b
 
 - Per-source provenance becomes `MATCH (:Source {id})<-[:FROM_SOURCE]-(:ExtractionEvent)` — one hop over a range-indexed id.
 - The fact-checker (#62, ADR-0005) can walk a source's rows without mutating them; a contradicted row remains visible as that source's claim.
+- Source ids are filenames, NFC-normalized; spaces and non-ASCII are allowed. A colon delimits the chunk, so names containing one are refused unless the text before it is a plain identifier.
 - Source ids inherit the `source_ref` prefix grammar; renaming a source's id strands its old node — ids are stable identities, not display labels.
 - The backfill is a data pass, not a schema change: `pg init` gains only a range index on `Source.id`.
 
