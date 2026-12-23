@@ -21,18 +21,22 @@ Read only: never run `pg ingest`, `pg reset`, `pg init` or any backfill command.
 
 The rest of the arguments is the topic.
 
-## Step 1: pick 3 search terms
+## Step 1: infer search terms
 
-Write 3 short phrases:
+Write every search term that could be relevant to the topic. There is no limit on
+the number. Think of, for example:
 
-1. the topic in your own words;
-2. the person, country or organisation the topic is mostly about;
-3. one likely cause or effect of the topic.
+- the topic in other words and its sub-topics;
+- the people, countries and organisations involved;
+- likely causes and effects;
+- related events, policies, deals and measurements.
+
+Add new terms later when a result shows a name or idea you had not searched.
 
 ## Step 2: list relevant events
 
-From the repo root, load the environment in each new shell, then run one search
-per term:
+From the repo root, load the environment in each new shell, then search
+every term:
 
 ```sh
 set -a; . ./.env; set +a
