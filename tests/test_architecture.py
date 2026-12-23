@@ -74,3 +74,16 @@ def test_only_config_and_runtime_read_the_environment():
             and any(alias.name in ("getenv", "environ") for alias in node.names))
     })
     assert offenders == []
+
+
+def test_only_serve_imports_the_mcp_sdk():
+    offenders = [name for name, tree in _modules() if name != "serve.py" and any(
+        imported == "mcp" or imported.startswith("mcp.")
+        for imported in _imported_names(tree))]
+    assert offenders == []
+
+
+def test_only_the_cli_imports_the_server():
+    offenders = [name for name, tree in _modules() if name != "cli.py"
+                 and "principle_graph.serve" in _imported_names(tree)]
+    assert offenders == []

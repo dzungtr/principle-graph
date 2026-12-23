@@ -13,7 +13,11 @@ from . import runtime, schema
 from .config import Settings
 from .extraction_contract import publication_date
 from .factcheck import check_scope, fact_check_notice
-from .label_registry import default_registry_path, ensure_working_registry
+from .label_registry import (
+    default_registry_path,
+    default_working_registry_path,
+    ensure_working_registry,
+)
 from .ledger import canonical_source_id, resolve_repeat_mode
 from .neo4j import Neo4jGraphWriter, Neo4jLedger
 from .novelty import NoveltyFilter
@@ -644,6 +648,32 @@ def fact_check_command(
     return 0
 
 
+def _port(value: str) -> int:
+    port = int(value)
+    if not 0 <= port <= 65535:
+        raise argparse.ArgumentTypeError("port must be between 0 and 65535")
+    return port
+
+
+def serve_command(settings: Settings, port: int) -> int:
+    """Run the MCP server on the loopback address until interrupted."""
+    from . import serve  # loads the MCP SDK, which no other command needs
+
+    try:
+        listener = serve.bind(port)
+    except OSError as error:
+        print(f"Cannot serve on port {port}: {error}", file=sys.stderr)
+        return 1
+    print(f"Serving MCP at {serve.url(listener)}")
+    print(f"Rejected log: {Path(settings.rejected_log_path).resolve()}")
+    print(f"Working registry: {default_working_registry_path().resolve()}", flush=True)
+    try:
+        serve.run(settings, listener)
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """The ``pg`` CLI parser with all subcommands registered."""
     parser = argparse.ArgumentParser(description="Principle Graph local knowledge-graph tools")
@@ -907,6 +937,16 @@ def build_parser() -> argparse.ArgumentParser:
     reset.set_defaults(
         handler=lambda args: reset_command(Settings.from_env(), yes=args.yes)
     )
+    server = subparsers.add_parser(
+        "serve",
+        help="run the MCP server on 127.0.0.1",
+        description=(
+            "Serve the graph's read tools to agents over MCP (Streamable HTTP) "
+            "at http://127.0.0.1:<port>/mcp. Loopback only, no authentication."
+        ),
+    )
+    server.add_argument("--port", type=_port, default=8420)
+    server.set_defaults(handler=lambda args: serve_command(Settings.from_env(), args.port))
     for sub in (check, init, query, ingest, migrate, backfill, provenance,
                 backfill_entity, normalize, factcheck, reset, entity):
         handler = sub._defaults.get("handler")

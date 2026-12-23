@@ -13,19 +13,21 @@ The package stays flat. Layers are a convention over module names:
 
 | Layer | Modules | May import |
 |---|---|---|
-| Interface | `cli` (later the MCP server module) | everything below |
+| Interface | `cli`, `serve` | everything below |
 | Composition root | `runtime` | everything below |
 | Use cases | `orchestrator`, `factcheck.check_scope` | adapters' protocols, domain |
 | Adapters | `neo4j`, `queries`, `schema`, `embedder`, `llm_gateway` | domain |
-| Domain | `ledger`, `state`, `normalization`, `label_registry`, `extraction_contract`, `extraction`, `reduction`, `review`, `resolution`, `scan`, `novelty`, `dispatch`, `fanout`, `config` | each other |
+| Domain | `ledger`, `state`, `normalization`, `label_registry`, `extraction_contract`, `extraction`, `reduction`, `paging`, `review`, `resolution`, `scan`, `novelty`, `dispatch`, `fanout`, `config` | each other |
 
-`tests/test_architecture.py` pins five rules:
+`tests/test_architecture.py` pins seven rules:
 
 1. No module imports `principle_graph.cli`.
 2. The `neo4j` driver package is imported only in `runtime.py`.
 3. `print` and `input` are called only in `cli.py` and `review.py`.
 4. The environment is read only in `config.py` and `runtime.py`.
 5. Every file in `data/` matches a package-data pattern.
+6. The `mcp` SDK is imported only in `serve.py`.
+7. Only `cli.py` imports `serve`, and only inside the `pg serve` handler.
 
 The "May import" column is not itself tested.
 
