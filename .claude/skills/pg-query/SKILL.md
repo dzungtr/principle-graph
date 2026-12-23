@@ -75,8 +75,8 @@ often appear only here.
 ## Step 5: keep what is relevant
 
 Search always returns something, so judge each quote and state: does it actually
-say something about the topic? Drop the rest. The entity list is only for ideas:
-a name there is a possible lead, not a claim.
+say something about the topic? Drop the rest. Entity names are only for ideas:
+a name is a possible lead, not a claim.
 
 ## Step 6: write the brief
 
