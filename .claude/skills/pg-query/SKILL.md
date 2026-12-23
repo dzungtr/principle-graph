@@ -29,25 +29,56 @@ Write 3 short phrases:
 2. the person, country or organisation the topic is mostly about;
 3. one likely cause or effect of the topic.
 
-## Step 2: gather from the graph
+## Step 2: list relevant events
 
-Run once, from the repo root:
+From the repo root, load the environment in each new shell, then run one search
+per term:
 
 ```sh
 set -a; . ./.env; set +a
-python3 .claude/skills/pg-query/pgwalk.py gather "<term 1>" "<term 2>" "<term 3>" --top-k <TOP_K> --depth <DEPTH>
+pg query event "<term>" --top-k <TOP_K>
+pg query entity "<term>" --top-k <TOP_K>
 ```
 
-If it fails, run `pg check`, report the error and stop. Neo4j and Ollama must be
-running.
+Each event hit has a quote and two entities (`subject`, `object`) with their
+elementIds. If a command fails, run `pg check`, report the error and stop. Neo4j
+and Ollama must be running.
 
-## Step 3: keep what is relevant
+Keep the elementIds of entities that bear on the topic. These are level 0.
+
+## Step 3: walk linked entities, up to `DEPTH` levels
+
+`pg entity show` returns one level. For the next level, run it on the entities
+that are new in the previous result:
+
+```sh
+for id in <elementId> <elementId>; do pg entity show $id; done
+```
+
+Repeat until `DEPTH` levels, or until no new relevant entity appears. Keep a
+list of elementIds already shown and do not show them again.
+
+## Step 4: read states and events
+
+For the relevant entities (30 at most):
+
+```sh
+for id in <elementId> <elementId>; do
+  pg entity show $id --state
+  pg entity show $id --event
+done
+```
+
+`pg query event` does not search state rows, so dates, deadlines and figures
+often appear only here.
+
+## Step 5: keep what is relevant
 
 Search always returns something, so judge each quote and state: does it actually
 say something about the topic? Drop the rest. The entity list is only for ideas:
 a name there is a possible lead, not a claim.
 
-## Step 4: write the brief
+## Step 6: write the brief
 
 Use exactly these headings.
 
