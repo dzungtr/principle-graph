@@ -7,6 +7,7 @@ import inspect
 import json
 import os
 import sys
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -26,6 +27,7 @@ from .llm_gateway import OpenAICompatibleMessagesClient
 from .neo4j import Neo4jEntityStore, Neo4jGraphWriter, load_existing_edges
 from .novelty import NoveltyFilter
 from .orchestrator import IngestOrchestrator
+from .resolution import StagedStore
 from .scan import SourceScanner
 
 # Schema DDL ships as package data so it resolves in any install layout
@@ -442,7 +444,7 @@ def build_orchestrator(settings: Settings, repeat_mode: str | None = None,
                               repeat_mode=repeat_mode if repeat_mode is not None
                               else settings.repeat_mode,
                               entity_registry=entity_registry)
-    store = Neo4jEntityStore(driver, database=settings.database)
+    store = StagedStore(Neo4jEntityStore(driver, database=settings.database))
     # Entity-type registry (issues #96/#99): canonicalization before matching
     # in the resolver and at the entity write boundary share one loaded copy.
     embedder = _build_embedder(settings)
@@ -897,6 +899,7 @@ def normalize_relations_command(settings: Settings, out=sys.stdout) -> int:
 
 def provenance_command(settings: Settings, source_id: str, out=sys.stdout) -> int:
     """Walk everything one source claimed, including later-contradicted rows."""
+    source_id = unicodedata.normalize("NFC", source_id)
     try:
         driver = _driver(settings)
         try:
@@ -940,6 +943,8 @@ def fact_check_command(
     out=sys.stdout,
 ) -> int:
     """Run decide-mode fact-checking over a domain's or a source's rows (ADR-0005)."""
+    if source is not None:
+        source = unicodedata.normalize("NFC", source)
     if (domain is None) == (source is None):
         print("Provide exactly one of --domain or --source.", file=sys.stderr)
         return 2

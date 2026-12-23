@@ -7,12 +7,37 @@ this module decides what the writes are. Schema context: ADR-0002.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Sequence
 
-# :Source identity grammar (ADR-0004): the source_ref prefix before the first
-# colon. Conservative shapes keep the walkable id space predictable.
-_SOURCE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# Source ids are filenames (ADR-0004); the colon delimits them from the chunk.
+# A filename that itself holds a colon is only accepted when the part before it
+# has this shape, because such names already have that part stored as their id.
+_COLON_PREFIX = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# Control characters, undecodable bytes and line separators.
+_UNSUPPORTED_CATEGORIES = frozenset({"Cc", "Cs", "Zl", "Zp"})
+
+
+def _is_source_id(value: str) -> bool:
+    return bool(value.strip()) and ":" not in value and not any(
+        unicodedata.category(char) in _UNSUPPORTED_CATEGORIES for char in value)
+
+
+def source_id_for_filename(name: str) -> str:
+    """The source id a file is ingested under; raises ``ValueError`` if unusable.
+
+    NFC-normalized so one visible filename is one source on every filesystem.
+    """
+    if ":" in name:
+        if not _COLON_PREFIX.fullmatch(name.partition(":")[0]):
+            raise ValueError(f"unsupported filename {name!r}: rename it without ':'")
+        return name
+    source_id = unicodedata.normalize("NFC", name)
+    if not _is_source_id(source_id):
+        raise ValueError(
+            f"unsupported filename {name!r}: rename it without control characters")
+    return source_id
 
 
 def source_id_of(source_ref: str) -> str:
@@ -25,10 +50,10 @@ def source_id_of(source_ref: str) -> str:
     """
     ref = str(source_ref)
     source_id, sep, _rest = ref.partition(":")
-    if not sep or not _SOURCE_ID.fullmatch(source_id):
+    if not sep or not _is_source_id(source_id):
         raise ValueError(
             f"source_ref {source_ref!r} has no valid source id prefix "
-            "(expected '<source-id>:...' with an identifier prefix)"
+            "(expected '<source-id>:...')"
         )
     return source_id
 
@@ -203,5 +228,6 @@ __all__ = [
     "complement_aggregate",
     "plan_ledger_writes",
     "resolve_repeat_mode",
+    "source_id_for_filename",
     "source_id_of",
 ]

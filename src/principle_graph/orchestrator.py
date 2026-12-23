@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from time import monotonic
@@ -32,9 +33,11 @@ from .extraction import ExtractionRun, SequentialExtractor
 from .extraction_contract import Chunk, chunk_markdown, chunk_pdf
 from .novelty import NoveltyFilter, apply_novelty_filter
 from .reduction import GraphEdge, GraphEntity, GraphWriter, InMemoryGraph, assemble_delta, commit_delta
-from .resolution import AmbiguityItem, EntityResolver, Resolution, SessionRegistry
+from .resolution import (
+    AmbiguityItem, EntityResolver, Resolution, SessionRegistry, StagedStore)
 from .label_registry import LabelRegistry
 from .review import GraphDelta, ReviewResult, review_and_commit
+from .ledger import source_id_for_filename
 from .state import (
     StateEvent,
     StateNoveltyStats,
@@ -226,7 +229,7 @@ class IngestResult:
 def load_source(path: str | Path) -> tuple[list[Chunk], str]:
     """Dispatch Markdown vs PDF by file extension; ``source_id`` is the filename."""
     source_path = Path(path)
-    source_id = source_path.name
+    source_id = source_id_for_filename(source_path.name)
     suffix = source_path.suffix.lower()
     if suffix in {".md", ".markdown"}:
         text = source_path.read_text(encoding="utf-8")
@@ -254,7 +257,7 @@ class IngestOrchestrator:
         dispatcher: "Dispatcher | None" = None,
     ) -> None:
         self.extractor = extractor
-        self.store = store
+        self.store = store if isinstance(store, StagedStore) else StagedStore(store)
         self.embedder = embedder
         self.writer = writer
         self.edge_loader = edge_loader
@@ -282,6 +285,7 @@ class IngestOrchestrator:
         input_fn: Callable[[str], str] | None = None,
     ) -> IngestResult:
         started = monotonic()
+        self.store.discard()
         chunk_list, source_id = load_source(source_path)
         # Issue #102 two-pass: scan + consolidate first; the menu and roster
         # inject into every chunk prompt below. Any scan failure aborts here.
@@ -348,23 +352,27 @@ class IngestOrchestrator:
         # Issue #101 fix round 1: flagged candidates surface at the Mode-2
         # review checkpoint — before the approve/reject prompt — so the human
         # reviewer sees what dispatch declined to reshape (PRD #95 story 23).
-        if all_rejected:
-            # Nothing to review: do not prompt over an empty delta.
-            review = ReviewResult(GraphDelta(), [])
-        else:
-            review = review_and_commit(
-                delta, self.writer,
-                input_fn=input_fn or (lambda _prompt: "approve"),
-                flagged_notes=tuple(dispatch_stats["flagged"]))
+        # Every graph write of this ingest commits together or not at all.
+        with self._atomic_commit():
+            if all_rejected:
+                # Nothing to review: do not prompt over an empty delta.
+                review = ReviewResult(GraphDelta(), [])
+            else:
+                review = review_and_commit(
+                    delta, self.writer,
+                    input_fn=input_fn or (lambda _prompt: "approve"),
+                    flagged_notes=tuple(dispatch_stats["flagged"]))
+            if all_rejected:
+                verdict = "not run"
+            else:
+                verdict = "rejected" if review.rejected else "approved"
+            states_committed = 0
+            if verdict == "approved":
+                self.store.flush()
+                self.store.stage_entities(review.approved.new_entities)
+                states_committed = self._commit_states(approved_states, source_id)
         committed_entities = len(delta.new_entities)
         committed_edges = len(delta.new_edges) + len(delta.updated_edges)
-        if all_rejected:
-            verdict = "not run"
-        else:
-            verdict = "rejected" if review.rejected else "approved"
-        states_committed = 0
-        if verdict == "approved":
-            states_committed = self._commit_states(approved_states, source_id)
         stats = IngestStats(
             source=source_id,
             chunks_sequential=run.completed_chunks,
@@ -407,6 +415,11 @@ class IngestOrchestrator:
             dispatch_flagged_notes=tuple(dispatch_stats["flagged"]),
         )
         return IngestResult(stats=stats, delta=delta, review=review, graph=self.writer)
+
+    def _atomic_commit(self):
+        """The writer's transaction; writers without one (in-memory) just write."""
+        transaction = getattr(self.writer, "transaction", None)
+        return transaction(self.store.store) if callable(transaction) else nullcontext()
 
     def _extract(self, chunks: Sequence[Chunk], *, verb_menu: Sequence[str] = (),
                  entity_roster: Sequence[str] = ()) -> ExtractionRun:

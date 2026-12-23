@@ -1,7 +1,7 @@
 """Entity resolution against a permanent graph and a disposable session registry."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 import logging
 import re
@@ -177,6 +177,83 @@ class SessionRegistry:
                 if score >= EMBEDDING_SIMILARITY:
                     matches.append(ResolutionMatch(entity, score, "session-embedding"))
         return sorted(matches, key=lambda m: m.score, reverse=True)
+
+
+class StagedStore:
+    """An :class:`EntityStore` whose alias writes wait for the commit.
+
+    Resolution runs before review, so writing aliases there would outlive a
+    rejected or failed ingest. Held aliases still show up in lookups.
+    """
+
+    def __init__(self, store: EntityStore) -> None:
+        self.store = store
+        self._aliases: dict[tuple[str, str], tuple[Entity, list[str]]] = {}
+        self._staged: list[Entity] = []
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.store, name)
+
+    def discard(self) -> None:
+        self._aliases.clear()
+        self._staged.clear()
+
+    def add_alias(self, entity: Entity, alias: str) -> None:
+        _entity, aliases = self._aliases.setdefault((entity.name, entity.type), (entity, []))
+        if alias not in aliases:
+            aliases.append(alias)
+
+    def flush(self) -> None:
+        add = getattr(self.store, "add_alias", None)
+        if add is not None:
+            for entity, aliases in self._aliases.values():
+                for alias in aliases:
+                    add(entity, alias)
+        self._aliases.clear()
+
+    def stage_entities(self, entities: Iterable[Any]) -> None:
+        """Entities written but not committed, which the vector index cannot see."""
+        self._staged.extend(
+            Entity(e.name, e.name, e.entity_type, tuple(e.aliases), e.embedding)
+            for e in entities if e.embedding is not None)
+
+    def _overlay(self, entity: Entity) -> Entity:
+        held = self._aliases.get((entity.name, entity.type))
+        if held is None:
+            return entity
+        return replace(entity, aliases=tuple(dict.fromkeys(entity.aliases + tuple(held[1]))))
+
+    def _lookup(self, method: str, name: str, entity_type: str,
+                pending: Iterable[Entity]) -> list[Entity]:
+        found = {(e.name, e.type): e for e in getattr(
+            self.store, method, lambda _n, _t: [])(name, entity_type)}
+        for entity in pending:
+            if entity.type == entity_type:
+                found.setdefault((entity.name, entity.type), entity)
+        return [self._overlay(e) for e in found.values()]
+
+    def find_entities(self, name: str, entity_type: str) -> list[Entity]:
+        return self._lookup("find_entities", name, entity_type, [
+            entity for entity, aliases in self._aliases.values() if name in aliases])
+
+    def containment_candidates(self, name: str, entity_type: str) -> list[Entity]:
+        return self._lookup("containment_candidates", name, entity_type,
+                            [entity for entity, _ in self._aliases.values()])
+
+    def reorder_candidates(self, name: str, entity_type: str) -> list[Entity]:
+        return self._lookup("reorder_candidates", name, entity_type,
+                            [entity for entity, _ in self._aliases.values()])
+
+    def search_similar(self, embedding: Sequence[float], entity_type: str,
+                       limit: int = 10) -> list[SimilarEntity]:
+        matches = [SimilarEntity(self._overlay(m.entity), m.score)
+                   for m in self.store.search_similar(embedding, entity_type, limit)]
+        seen = {(m.entity.name, m.entity.type) for m in matches}
+        # Neo4j's cosine index scores (1 + cosine) / 2; staged entities match it.
+        matches += [SimilarEntity(e, (1.0 + cosine(embedding, e.embedding)) / 2.0)
+                    for e in self._staged
+                    if e.type == entity_type and (e.name, e.type) not in seen]
+        return sorted(matches, key=lambda m: m.score, reverse=True)[:limit]
 
 
 class EntityResolver:
