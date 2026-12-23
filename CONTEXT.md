@@ -7,8 +7,12 @@ The graph's purpose is direction generation, not fact validation.
 ## Language
 
 **Source**:
-A Markdown or PDF knowledge document consumed into the graph by one ingestion run.
+A knowledge document, supplied as a file or as inline content, consumed into the graph by one ingestion run.
 _Avoid_: Book, corpus, feed
+
+**Source id**:
+The stable name a source is known by across ingests: its filename, or the name the caller gives inline content. One document keeps one source id.
+_Avoid_: Title, label, content hash
 
 **Ingest**:
 The two-phase act of consuming a source end-to-end: scan and consolidate (verb menu + entity roster), then chunk → extract → resolve → reduce → review → commit.
@@ -87,6 +91,10 @@ _Avoid_: Batch, transaction
 **Mode-2 review**:
 The whole-delta human checkpoint before commit: approve, reject, or edit confidence.
 _Avoid_: Approval, sign-off
+
+**Auto-commit**:
+Committing a graph delta with no Mode-2 review.
+_Avoid_: Mode 3, silent approval
 
 **Rejected record**:
 A delta item turned away at review, retained with full provenance in the local rejected log — never committed, never contributing confidence.
