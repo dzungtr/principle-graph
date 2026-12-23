@@ -3,7 +3,7 @@
 Pure module — no database dependency (the ledger.py precedent). States follow
 the ADR-0002 two-layer precedent (ADR-0007): append-only ``:StateEvent`` rows
 (identity = entity + state_key + source_ref, keep-first) plus a denormalized
-current-state map recomputed from rows — latest ``as_of`` wins, then
+current-state map recomputed from rows — latest ``as_of`` instant wins, then
 confidence; disagreement rows remain queryable. States pass the novelty gate
 rendered as plain claims, deduped by (entity, state_key, value) — one Jev call
 per unique assertion (PRD #95, Implementation Decisions → State storage).
@@ -11,8 +11,10 @@ per unique assertion (PRD #95, Implementation Decisions → State storage).
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any, Mapping, Protocol, Sequence
 
+from .extraction_contract import parse_as_of
 from .ledger import REPEAT_MODES, resolve_repeat_mode
 
 
@@ -76,14 +78,32 @@ class StateWritePlan:
     current_state: Mapping[str, Mapping[str, Mapping[str, Any]]]
 
 
+def _recency(row: StateEvent) -> tuple[bool, datetime, float]:
+    """Current-state sort key: dated rows by instant, then confidence.
+
+    Rows stored before ``as_of`` was ISO 8601 may hold free text; they rank
+    below every dated row. A stored ``YYYY`` or ``YYYY-MM`` is ISO 8601 too and
+    orders from the start of its period, without rewriting the row.
+    """
+    text = str(row.as_of).strip()
+    if len(text) == 4:
+        text += "-01-01"
+    elif len(text) == 7:
+        text += "-01"
+    instant = parse_as_of(text)
+    if instant is None:
+        return (False, datetime.min.replace(tzinfo=timezone.utc), row.confidence)
+    return (True, instant, row.confidence)
+
+
 def _current_state_for(entity: str, state_key: str,
                        rows: Sequence[StateEvent]) -> dict[str, Any] | None:
-    """Recompute one current-state entry: latest as_of wins, then confidence."""
+    """Recompute one current-state entry: latest as_of instant wins, then confidence."""
     relevant = [row for row in rows
                 if row.entity == entity and row.state_key == state_key]
     if not relevant:
         return None
-    winner = max(relevant, key=lambda row: (row.as_of, row.confidence))
+    winner = max(relevant, key=_recency)
     return {
         "value": winner.value,
         "unit": winner.unit,

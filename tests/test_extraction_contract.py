@@ -51,7 +51,7 @@ def test_normalisation_leaves_claim_text_untouched():
 def test_state_labels_are_normalised():
     result = validate_state({
         "entity": "Bank of Japan", "entity_type": "Central Bank",
-        "state_key": "Policy-Rate", "value": "Very High", "unit": "Percent", "as_of": "2026-01",
+        "state_key": "Policy-Rate", "value": "Very High", "unit": "Percent", "as_of": "2026-01-01",
         "confidence": 0.5, "evidence": "text", "scope_conditions": "", "source_ref": "a:1"})
     assert (result["entity_type"], result["state_key"]) == ("central_bank", "policy_rate")
     assert (result["entity"], result["value"], result["unit"]) == ("Bank of Japan", "Very High", "Percent")

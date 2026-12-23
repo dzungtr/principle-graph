@@ -95,6 +95,38 @@ def test_lower_confidence_does_not_win_on_tie():
     assert plan.current_state["Friedrich Merz"]["approval_rating"]["value"] == "42"
 
 
+def _winning_value(*as_ofs_and_confidences):
+    rows = [_state(value=str(index), as_of=as_of, confidence=confidence,
+                   source_ref=f"note-{index}:chunk-1")
+            for index, (as_of, confidence) in enumerate(as_ofs_and_confidences)]
+    current = plan_state_writes(rows, []).current_state
+    return current["Friedrich Merz"]["approval_rating"]["as_of"]
+
+
+@pytest.mark.parametrize("earlier, later", [
+    ("2026-09-01T01:00:00+07:00", "2026-08-31T20:00:00Z"),  # text order is reversed
+    ("2026-01", "2026-09"),  # legacy reduced precision
+    ("2025", "2026-01-01T00:00:00Z"),
+    ("2026-01-01T00:00:00Z", "2026-09"),
+])
+def test_latest_wins_compares_instants(earlier, later):
+    assert _winning_value((earlier, 0.9), (later, 0.1)) == later
+    assert _winning_value((later, 0.1), (earlier, 0.9)) == later
+
+
+@pytest.mark.parametrize("legacy", [
+    "May (year unspecified in chunk)", "Autumn 2026", "2026-13", "",
+])
+def test_free_text_legacy_row_never_outranks_a_dated_row(legacy):
+    dated = "2020-01-01T00:00:00Z"
+    assert _winning_value((legacy, 1.0), (dated, 0.1)) == dated
+    assert _winning_value((dated, 0.1), (legacy, 1.0)) == dated
+
+
+def test_free_text_legacy_rows_alone_rank_by_confidence():
+    assert _winning_value(("May", 0.4), ("Autumn 2026", 0.8)) == "Autumn 2026"
+
+
 def test_disagreement_rows_remain_queryable():
     rows = [_state()]
     plan = plan_state_writes(rows, [_state(value="38", as_of="2026-10-01",

@@ -48,7 +48,7 @@ One tool call contains one measurement of exactly one entity:
   "state_key": "deposit_rate",
   "value": "3.5",
   "unit": "percent",
-  "as_of": "2026-01",
+  "as_of": "2026-01-01T00:00:00Z",
   "confidence": 0.91,
   "evidence": "The ECB raised its deposit facility rate to 3.5 percent.",
   "scope_conditions": "",
@@ -61,6 +61,14 @@ be numeric or qualitative (`elevated`, `ample`) and is normalized to a string, s
 shapes share one schema — the unit carries the numeric dimension. Routing rule:
 quantities and measurements route to `propose_state`, the entity carries the state,
 and the measurement never becomes its own node or an edge endpoint.
+
+`as_of` is an ISO 8601 datetime stored as a UTC string, `YYYY-MM-DDTHH:MM:SSZ`. The
+tool schema asks for `format: date-time`, and the model chooses the value the source
+supports, using the first instant of a period (`Autumn 2026` might become
+`2026-09-01T00:00:00Z`). The validator normalizes harmless variants: a date alone means
+midnight, offsets are converted to UTC, a time without an offset is read as UTC, and
+fractional seconds are dropped. Anything else, including `2026-09`, `2026` and prose,
+is a contract rejection. The mis-shape dispatch state steps ask for the same format.
 
 ### Labels: an extensible controlled vocabulary
 
@@ -195,7 +203,9 @@ scan produced them) the verb menu and entity roster. Its system instructions are
    call whose `source_ref` does not match the supplied chunk.
 7. Set confidence for this extraction event only. Ambiguity lowers confidence; it does
    not justify guessing.
-8. Include `domain` only when the chunk itself grounds the claim in a topic area.
+8. Give a state's `as_of` as an ISO 8601 datetime judged from the chunk, its section
+   path and source reference; omit the measurement if they give no basis for even a year.
+9. Include `domain` only when the chunk itself grounds the claim in a topic area.
 
 The caller must reject malformed calls before resolution and retain the original chunk
 for review. This is an enforceable structural/grounding boundary, not a guarantee that
@@ -215,7 +225,9 @@ marker on the row.
 
 On top of the ledger, the entity carries a denormalized `state` map — the current-state
 read model, recomputed from the entity's full `:StateEvent` row set on every state
-write: latest `as_of` wins, then confidence. The ledger rows are the source of truth;
+write: latest `as_of` instant wins, then confidence. Rows written before `as_of` was
+ISO 8601 are not migrated: a stored `YYYY` or `YYYY-MM` orders from the start of its
+period, and free text ranks below every dated row. The ledger rows are the source of truth;
 disagreement rows remain queryable. States pass the same novelty gate as claims,
 rendered as plain claims and deduped by `(entity, state_key, value)`; the ledger write
 happens only on an approved review, keeping the triple pipeline's commit semantics.
