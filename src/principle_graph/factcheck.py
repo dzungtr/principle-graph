@@ -15,7 +15,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Callable, Protocol, Sequence
 
-from .ledger import LedgerRow
+from .ledger import LedgerRow, canonical_source_id
 
 VERDICTS = ("support", "refute", "unclear")
 
@@ -106,6 +106,57 @@ def fact_check_rows(
             reasoning=output.reasoning, created_at=now(),
         ))
     return receipts
+
+
+class LedgerStore(Protocol):
+    def rows_for_domain(self, domain: str) -> Sequence[LedgerRow]: ...
+    def provenance_for_source(self, source_id: str) -> Sequence[LedgerRow]: ...
+    def save_verdicts(self, receipts: Sequence[VerdictReceipt]) -> dict[str, int]: ...
+    def verdicts_for_source(self, source_id: str) -> list[dict]: ...
+
+
+@dataclass(frozen=True)
+class FactCheckRun:
+    """What one fact-check over a domain or a source read and appended."""
+
+    domain: str | None
+    source_id: str | None  # NFC-normalized
+    rows: Sequence[LedgerRow]
+    receipts: Sequence[VerdictReceipt]
+    report: dict[str, int]  # {"verdicts_created": n, "rows_not_found": n}
+    walked: list[dict] | None  # None for a domain run
+
+
+def check_scope(
+    store: LedgerStore,
+    *,
+    searcher: WebSearch,
+    llm: VerdictLLM,
+    model: str,
+    now: Callable[[], str],
+    domain: str | None = None,
+    source_id: str | None = None,
+    search_provider: str = "duckduckgo",
+) -> FactCheckRun:
+    """Fact-check every row of one domain or one source and append the Verdicts.
+
+    Raises ``ValueError`` before touching the store unless exactly one of
+    ``domain`` / ``source_id`` is given.
+    """
+    if (domain is None) == (source_id is None):
+        raise ValueError("provide exactly one of domain or source_id")
+    if source_id is not None:
+        source_id = canonical_source_id(source_id)
+        rows = store.provenance_for_source(source_id)
+    else:
+        rows = store.rows_for_domain(domain)
+    receipts = fact_check_rows(
+        rows, searcher=searcher, llm=llm, model=model,
+        search_provider=search_provider, now=now,
+    )
+    report = store.save_verdicts(receipts)
+    walked = store.verdicts_for_source(source_id) if source_id is not None else None
+    return FactCheckRun(domain, source_id, rows, receipts, report, walked)
 
 
 def fact_check_candidates(
