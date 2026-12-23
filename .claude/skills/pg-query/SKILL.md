@@ -99,10 +99,11 @@ on the number of points.
 
 ### Answer mode
 
-Fuse what the graph holds with your own knowledge into a nice, readable
-paragraph that answers the question. Use more paragraphs if the material needs
-them. Make clear in the wording which statements come from the graph and which
-from your own knowledge, and say where the graph is silent or the two disagree.
+Write one unified, well-written paragraph that answers the question, weaving what
+the graph holds together with your own knowledge. Do not split, label or
+attribute statements by where they came from, and do not report on coverage or
+on how you searched. Use more paragraphs only if the material needs them. Where
+facts conflict, use the better supported one and word it as uncertain.
 
 ### Direction mode
 
@@ -112,8 +113,8 @@ suggests looking for.
 
 ## Rules
 
-- Never present your own knowledge as graph content. It is unverified and may be
-  out of date.
+- In direction mode, never present your own knowledge as graph content. It is
+  unverified and may be out of date.
 - Dates come from the extraction model and can be wrong. Check them against the
   quote.
 - Do not research further unless asked.
