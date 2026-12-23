@@ -6,11 +6,15 @@ driver as an argument, so a long-lived process can share one across calls.
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
+from functools import partial
 from typing import Any
 
+from . import schema
 from .config import Settings
 from .extraction import SequentialExtractor, read_publication_date
 from .factcheck import HtmlWebSearcher, LocalVerdictLLM
+from .ingest import IngestOutcome, ingest_content
 from .label_registry import (
     default_entity_registry_path,
     ensure_working_registry,
@@ -145,6 +149,25 @@ def build_ingest(settings: Settings, driver: Any, embedder: Any | None, *,
         date_reader=lambda chunks, source_id: read_publication_date(
             chunks, messages, model=settings.llm_model, source_id=source_id),
     )
+
+
+def build_content_ingest(settings: Settings, driver: Any) -> Callable[..., IngestOutcome]:
+    """``ingest(content, source_id, repeat_mode, on_progress)`` over a shared driver."""
+    def build(repeat_mode: str) -> IngestOrchestrator:
+        return build_ingest(
+            settings, driver, build_embedder(settings), repeat_mode=repeat_mode,
+            novelty_filter=build_novelty_filter(settings),
+            dispatcher=build_dispatcher(settings))
+
+    preflight = partial(schema.preflight, lambda: connect(settings),
+                        uri=settings.uri, database=settings.database)
+
+    def ingest(content: str, source_id: str, repeat_mode: str,
+               on_progress: Any) -> IngestOutcome:
+        return ingest_content(content, source_id, repeat_mode, on_progress,
+                              api_key=decisions_api_key(), preflight=preflight, build=build)
+
+    return ingest
 
 
 def build_reads(settings: Settings, driver: Any,

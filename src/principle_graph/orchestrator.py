@@ -45,6 +45,10 @@ from .state import (
 )
 
 
+# (stage, done, total); an exception raised from it aborts the ingest unwritten.
+OnProgress = Callable[[str, int, int], None]
+
+
 def normalize_candidate(name: str) -> str:
     """Lightweight normalisation used to build deterministic session ids."""
     return re.sub(r"[^a-z0-9]+", "_", name.casefold()).strip("_") or "anon"
@@ -309,16 +313,27 @@ class IngestOrchestrator:
         source_id: str,
         *,
         input_fn: Callable[[str], str] | None = None,
+        on_progress: OnProgress | None = None,
+        emit: Callable[[str], None] = print,
         _started: float | None = None,
     ) -> IngestResult:
         """Ingest already-chunked content.
 
         ``source_id`` must already be a valid source id, and every chunk's
         ``source_ref`` must start with ``source_id + ":"``.
+
+        ``on_progress`` fires at each stage boundary and before each chunk, never
+        inside the commit. ``emit`` receives the review text.
         """
         started = monotonic() if _started is None else _started
         self.store.discard()
         chunk_list = list(chunks)
+
+        def stage(name: str) -> None:
+            if on_progress is not None:
+                on_progress(name, 0, 1)
+
+        stage("scan")
         published = self.published
         if not published and self.date_reader is not None:
             published = self.date_reader(chunk_list, source_id)
@@ -336,7 +351,7 @@ class IngestOrchestrator:
             scan_calls = scan.scan_calls
             consolidation_calls = scan.consolidation_calls
         run = self._extract(chunk_list, verb_menu=verb_menu, entity_roster=entity_roster,
-                            published=published)
+                            published=published, on_progress=on_progress)
         # Logged before dispatch and the novelty gate so an abort there cannot
         # lose them. Counted before those stages reshape the candidate stream.
         self._record_contract_rejections(run, source_id)
@@ -352,6 +367,7 @@ class IngestOrchestrator:
             "calls": 0, "bypassed": 0, "dropped": 0,
             "steps": {}, "flagged": [],
         }
+        stage("dispatch")
         if self.dispatcher is not None:
             self._dispatch(run, {c.source_ref: c for c in chunk_list}, dispatch_stats,
                            published=published)
@@ -363,6 +379,7 @@ class IngestOrchestrator:
         approved_states: list[StateEvent] = []
         if run.state_candidates:
             approved_states = [self._state_event(c) for c in run.state_candidates]
+        stage("novelty")
         if self.novelty_filter is not None:
             run.candidates, novelty = apply_novelty_filter(run.candidates, self.novelty_filter)
             # States pass the same gate as rendered claims (issue #98); a filter
@@ -370,6 +387,7 @@ class IngestOrchestrator:
             if approved_states:
                 approved_states, state_novelty = apply_state_novelty_filter(
                     approved_states, self.novelty_filter)
+        stage("resolve")
         resolution = self._resolve(run, source_id)
         triples = self._candidate_triples(run, resolution)
         existing: list[GraphEdge] = []
@@ -390,6 +408,7 @@ class IngestOrchestrator:
         # review checkpoint — before the approve/reject prompt — so the human
         # reviewer sees what dispatch declined to reshape (PRD #95 story 23).
         # Every graph write of this ingest commits together or not at all.
+        stage("commit")
         with self._atomic_commit():
             if all_rejected:
                 # Nothing to review: do not prompt over an empty delta.
@@ -398,7 +417,7 @@ class IngestOrchestrator:
                 review = review_and_commit(
                     delta, self.writer,
                     input_fn=input_fn or (lambda _prompt: "approve"),
-                    flagged_notes=tuple(dispatch_stats["flagged"]))
+                    flagged_notes=tuple(dispatch_stats["flagged"]), emit=emit)
             if all_rejected:
                 verdict = "not run"
             else:
@@ -461,7 +480,8 @@ class IngestOrchestrator:
         return transaction(self.store.store) if callable(transaction) else nullcontext()
 
     def _extract(self, chunks: Sequence[Chunk], *, verb_menu: Sequence[str] = (),
-                 entity_roster: Sequence[str] = (), published: str = "") -> ExtractionRun:
+                 entity_roster: Sequence[str] = (), published: str = "",
+                 on_progress: OnProgress | None = None) -> ExtractionRun:
         # Legacy extraction seams keep the plain ``run(chunks)`` call shape;
         # kwargs ride only when there is something to pass.
         kwargs: dict[str, Any] = {}
@@ -469,6 +489,8 @@ class IngestOrchestrator:
             kwargs.update(verb_menu=verb_menu, entity_roster=entity_roster)
         if published:
             kwargs["published"] = published
+        if on_progress is not None:
+            kwargs["on_chunk"] = lambda done, total: on_progress("extract", done, total)
         return self.extractor.run(chunks, **kwargs)
 
     def _record_contract_rejections(self, run: ExtractionRun, source_id: str) -> None:
