@@ -19,6 +19,7 @@ from .label_registry import (
 from .llm_gateway import OpenAICompatibleMessagesClient
 from .neo4j import Neo4jEntityStore, Neo4jGraphWriter, Neo4jLedger, load_existing_edges
 from .orchestrator import IngestOrchestrator
+from .queries import GraphQueries
 from .resolution import StagedStore
 from .scan import SourceScanner
 
@@ -157,6 +158,14 @@ def build_ingest(settings: Settings, driver: Any, embedder: Any | None, *,
         date_reader=lambda chunks, source_id: read_publication_date(
             chunks, messages, model=settings.llm_model, source_id=source_id),
     )
+
+
+def build_reads(settings: Settings, driver: Any,
+                embedder: Any | None) -> tuple[GraphQueries, Neo4jLedger]:
+    """The read-side seams over a shared driver and embedder."""
+    queries = GraphQueries(driver, settings.database, embedder,
+                           seed_similarity=settings.query_seed_similarity)
+    return queries, Neo4jLedger(driver, database=settings.database)
 
 
 def build_fact_check(settings: Settings, driver: Any) -> tuple[Neo4jLedger, HtmlWebSearcher, LocalVerdictLLM]:

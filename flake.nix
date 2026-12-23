@@ -55,6 +55,7 @@
           packages = [
             (python.withPackages (
               ps: with ps; [
+                mcp
                 neo4j
                 pymupdf
                 pytest
