@@ -4,6 +4,7 @@ from principle_graph.extraction_contract import (
     ContractError,
     chunk_markdown,
     chunk_pdf_pages,
+    validate_state,
     validate_triple,
 )
 
@@ -25,10 +26,65 @@ def test_validates_contract_and_allows_new_normalized_labels():
     assert validate_triple({**VALID, "relation": "influences_demand"}) == {**VALID, "relation": "influences_demand"}
 
 
-@pytest.mark.parametrize("field,value", [("subject_type", "Policy Action"), ("relation", "causes-")])
-def test_rejects_non_normalized_labels(field, value):
+@pytest.mark.parametrize("field,raw,expected", [
+    ("subject_type", "political party", "political_party"),
+    ("object_type", "currency initiative", "currency_initiative"),
+    ("subject_type", "policy/budget", "policy_budget"),
+    ("relation", "Member-Of", "member_of"),
+    ("relation", "  causes- ", "causes"),
+    ("object_type", "Coup d'\u00c9tat", "coup_d_etat"),
+    ("domain", "Monetary Policy", "monetary_policy"),
+    ("domain", "econ-1", "econ_1"),
+])
+def test_label_formatting_is_normalised_not_rejected(field, raw, expected):
+    assert validate_triple({**VALID, field: raw})[field] == expected
+
+
+def test_normalisation_leaves_claim_text_untouched():
+    claim = {**VALID, "subject": "  Bank of Japan ", "object": "Yen/Dollar Swaps",
+             "evidence": "Said: \"X-Y\".", "scope_conditions": "In FY2026, if A & B",
+             "subject_type": "Central Bank"}
+    result = validate_triple(dict(claim))
+    assert result == {**claim, "subject_type": "central_bank"}
+
+
+def test_state_labels_are_normalised():
+    result = validate_state({
+        "entity": "Bank of Japan", "entity_type": "Central Bank",
+        "state_key": "Policy-Rate", "value": "Very High", "unit": "Percent", "as_of": "2026-01",
+        "confidence": 0.5, "evidence": "text", "scope_conditions": "", "source_ref": "a:1"})
+    assert (result["entity_type"], result["state_key"]) == ("central_bank", "policy_rate")
+    assert (result["entity"], result["value"], result["unit"]) == ("Bank of Japan", "Very High", "Percent")
+
+
+@pytest.mark.parametrize("value", ["", " -/ ", "2026 election", 7, None])
+def test_rejects_labels_with_no_snake_case_form(value):
+    candidate = {**VALID, "subject_type": value}
     with pytest.raises(ContractError):
-        validate_triple({**VALID, field: value})
+        validate_triple(candidate)
+    assert candidate["subject_type"] == value
+
+
+def test_rejected_candidate_keeps_the_raw_labels():
+    candidate = {**VALID, "relation": "Member Of", "confidence": 2}
+    with pytest.raises(ContractError):
+        validate_triple(candidate)
+    assert candidate["relation"] == "Member Of"
+
+
+@pytest.mark.parametrize("scope", ["", "   ", None])
+def test_unconditional_claim_has_empty_scope(scope):
+    assert validate_triple({**VALID, "scope_conditions": scope})["scope_conditions"] == ""
+
+
+def test_omitted_scope_is_filled_with_empty_string():
+    candidate = {key: value for key, value in VALID.items() if key != "scope_conditions"}
+    assert validate_triple(candidate)["scope_conditions"] == ""
+
+
+def test_rejects_non_string_scope():
+    with pytest.raises(ContractError):
+        validate_triple({**VALID, "scope_conditions": ["a"]})
 
 
 def test_rejects_missing_fields_and_bad_confidence():
@@ -90,7 +146,12 @@ def test_domain_snake_case_passes_validation():
     assert validate_triple({**VALID, "domain": "economics"})["domain"] == "economics"
 
 
-@pytest.mark.parametrize("domain", ["Economics", "not a domain", "econ-1", ""])
+@pytest.mark.parametrize("domain", ["", "  ", None])
+def test_blank_domain_means_untagged(domain):
+    assert "domain" not in validate_triple({**VALID, "domain": domain})
+
+
+@pytest.mark.parametrize("domain", ["--", 3])
 def test_rejects_malformed_domain(domain):
     with pytest.raises(ContractError):
         validate_triple({**VALID, "domain": domain})

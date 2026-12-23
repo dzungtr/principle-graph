@@ -4,7 +4,15 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Protocol, Sequence
 
-from .extraction_contract import Chunk, ContractError, validate_state, validate_triple
+from .extraction_contract import (
+    LABEL_PATTERN,
+    Chunk,
+    ContractError,
+    validate_state,
+    validate_triple,
+)
+
+_LABEL_SCHEMA: dict[str, str] = {"type": "string", "pattern": LABEL_PATTERN}
 
 PROPOSE_TRIPLE_TOOL: dict[str, Any] = {
     "name": "propose_triple",
@@ -13,14 +21,14 @@ PROPOSE_TRIPLE_TOOL: dict[str, Any] = {
         "type": "object",
         "properties": {
             "subject": {"type": "string"},
-            "subject_type": {"type": "string"},
-            "relation": {"type": "string"},
+            "subject_type": _LABEL_SCHEMA,
+            "relation": _LABEL_SCHEMA,
             "object": {"type": "string"},
-            "object_type": {"type": "string"},
+            "object_type": _LABEL_SCHEMA,
             "confidence": {"type": "number", "minimum": 0, "maximum": 1},
             "evidence": {"type": "string"},
             "scope_conditions": {"type": "string"},
-            "domain": {"type": "string"},
+            "domain": _LABEL_SCHEMA,
             "source_ref": {"type": "string"},
         },
         "required": [
@@ -38,8 +46,8 @@ PROPOSE_STATE_TOOL: dict[str, Any] = {
         "type": "object",
         "properties": {
             "entity": {"type": "string"},
-            "entity_type": {"type": "string"},
-            "state_key": {"type": "string"},
+            "entity_type": _LABEL_SCHEMA,
+            "state_key": _LABEL_SCHEMA,
             "value": {"type": ["string", "number"]},
             "unit": {"type": "string"},
             "as_of": {"type": "string"},
@@ -59,8 +67,13 @@ PROPOSE_STATE_TOOL: dict[str, Any] = {
 SYSTEM_PROMPT = """You extract relationship candidates and entity measurements from exactly one supplied source chunk.
 Extract only relationships explicitly asserted or reasonably implied by that chunk.
 Do not use general or outside knowledge. If a field cannot be grounded in the chunk,
-omit the candidate. Preserve qualifiers in scope_conditions. Return zero or more
+omit the candidate. Preserve qualifiers in scope_conditions; for an unconditional
+claim set scope_conditions to an empty string. Return zero or more
 propose_triple or propose_state tool calls and no prose claims outside tool calls.
+The label fields subject_type, relation, object_type, entity_type, state_key and
+domain are lowercase snake_case: letters and digits joined by single underscores,
+starting with a letter ("political_party", "member_of"; never "political party" or
+"policy/budget"). Entity names, values and evidence keep their normal spelling.
 Shape every entity as follows:
 - Atomicity: subject and object each name exactly one thing (a person, organization,
 country, place, event, policy, agreement, product, technology, market, or concept).
@@ -128,28 +141,24 @@ class SequentialExtractor:
             )
             for block in self._tool_blocks(response):
                 name = getattr(block, "name", None)
-                if name == "propose_state":
-                    try:
-                        candidate = self._input(block)
-                        validate_state(candidate)
-                        if candidate["source_ref"] != chunk.source_ref:
-                            raise ContractError("source_ref must match the supplied chunk")
-                    except (ContractError, TypeError, ValueError) as error:
-                        scratch.rejected.append({"chunk_id": chunk.id, "candidate": locals().get("candidate", {}), "reason": str(error), "tool": "propose_state"})
-                    else:
-                        scratch.state_candidates.append(candidate)
+                if name == "propose_triple":
+                    validate, accepted = validate_triple, scratch.candidates
+                elif name == "propose_state":
+                    validate, accepted = validate_state, scratch.state_candidates
+                else:
                     continue
-                if name != "propose_triple":
-                    continue
+                candidate: dict[str, Any] = {}
                 try:
                     candidate = self._input(block)
-                    validate_triple(candidate)
+                    validate(candidate)
                     if candidate["source_ref"] != chunk.source_ref:
                         raise ContractError("source_ref must match the supplied chunk")
                 except (ContractError, TypeError, ValueError) as error:
-                    scratch.rejected.append({"chunk_id": chunk.id, "candidate": locals().get("candidate", {}), "reason": str(error)})
+                    scratch.rejected.append({
+                        "chunk_id": chunk.id, "source_ref": chunk.source_ref,
+                        "tool": name, "candidate": candidate, "reason": str(error)})
                 else:
-                    scratch.candidates.append(candidate)
+                    accepted.append(candidate)
             scratch.completed_chunks.append(chunk.id)
         return scratch
 

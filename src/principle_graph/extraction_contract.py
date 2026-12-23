@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
-_LABEL = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$")
+LABEL_PATTERN = r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
+_LABEL = re.compile(LABEL_PATTERN)
 _REQUIRED = (
     "subject", "subject_type", "relation", "object", "object_type",
-    "confidence", "evidence", "scope_conditions", "source_ref",
+    "confidence", "evidence", "source_ref",
 )
 
 
@@ -16,38 +18,74 @@ class ContractError(ValueError):
     """A candidate extraction does not satisfy the tool contract."""
 
 
+def normalize_label(value: str) -> str:
+    """Snake_case spelling of a label: case, accents, spaces and punctuation folded.
+
+    Returns ``""`` when letters outside ASCII would have to be discarded, so a
+    label is never silently reduced to a different word.
+    """
+    decomposed = unicodedata.normalize("NFKD", value.casefold())
+    folded = "".join(char for char in decomposed if not unicodedata.combining(char))
+    if any(char.isalnum() and not char.isascii() for char in folded):
+        return ""
+    return re.sub(r"[^a-z0-9]+", "_", folded).strip("_")
+
+
+def _label(value: Any, key: str) -> str:
+    label = normalize_label(value) if isinstance(value, str) else ""
+    if not _LABEL.fullmatch(label):
+        raise ContractError(f"{key} must be lowercase snake_case")
+    return label
+
+
+def _scope(candidate: dict[str, Any]) -> str:
+    """Scope text; omitted, null or blank all mean unconditional (``""``)."""
+    scope = candidate.get("scope_conditions")
+    if scope is None:
+        return ""
+    if not isinstance(scope, str):
+        raise ContractError("scope_conditions must be a string (empty when unconditional)")
+    return scope if scope.strip() else ""
+
+
 def validate_triple(candidate: dict[str, Any]) -> dict[str, Any]:
-    """Validate and return a normalized candidate without changing its claim."""
+    """Validate a candidate and normalize it in place without changing its claim.
+
+    Only label fields and a blank scope are rewritten, and only once every
+    check passes: a rejected candidate is left exactly as the model sent it.
+    """
     missing = [key for key in _REQUIRED if key not in candidate]
     if missing:
         raise ContractError(f"missing fields: {', '.join(missing)}")
-    for key in ("subject", "object", "evidence", "scope_conditions", "source_ref"):
+    for key in ("subject", "object", "evidence", "source_ref"):
         if not isinstance(candidate[key], str) or not candidate[key].strip():
             raise ContractError(f"{key} must be a non-empty string")
+    normalized: dict[str, Any] = {"scope_conditions": _scope(candidate)}
     for key in ("subject_type", "relation", "object_type"):
-        if not isinstance(candidate[key], str) or not _LABEL.fullmatch(candidate[key]):
-            raise ContractError(f"{key} must be lowercase snake_case")
+        normalized[key] = _label(candidate[key], key)
     confidence = candidate["confidence"]
     if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not 0 <= confidence <= 1:
         raise ContractError("confidence must be a number in [0, 1]")
-    # Optional domain tag (PRD #76 slice #78): absent means untagged; when
-    # present it must already be lowercase snake_case — canonicalization
-    # against the domain registry happens at the write boundary, not here.
-    if "domain" in candidate:
-        domain = candidate["domain"]
-        if not isinstance(domain, str) or not _LABEL.fullmatch(domain):
-            raise ContractError("domain must be lowercase snake_case when present")
+    # Optional domain tag (PRD #76 slice #78): absent or blank means untagged.
+    # Canonicalization against the domain registry happens at the write boundary.
+    domain = candidate.get("domain")
+    tagged = domain is not None and not (isinstance(domain, str) and not domain.strip())
+    if tagged:
+        normalized["domain"] = _label(domain, "domain")
+    else:
+        candidate.pop("domain", None)
+    candidate.update(normalized)
     return candidate
 
 
 _REQUIRED_STATE = (
     "entity", "entity_type", "state_key", "value", "unit", "as_of",
-    "confidence", "evidence", "scope_conditions", "source_ref",
+    "confidence", "evidence", "source_ref",
 )
 
 
 def validate_state(candidate: dict[str, Any]) -> dict[str, Any]:
-    """Validate a ``propose_state`` candidate and normalize its value to a string.
+    """Validate a ``propose_state`` candidate and normalize it in place.
 
     Same provenance discipline as :func:`validate_triple` (issue #98): non-empty
     strings for the claim text, snake_case labels, bounded confidence, and the
@@ -61,23 +99,20 @@ def validate_state(candidate: dict[str, Any]) -> dict[str, Any]:
     for key in ("entity", "evidence", "source_ref", "as_of"):
         if not isinstance(candidate[key], str) or not candidate[key].strip():
             raise ContractError(f"{key} must be a non-empty string")
-    for key in ("scope_conditions",):
-        if not isinstance(candidate[key], str):
-            raise ContractError(f"{key} must be a string (empty when unconditional)")
+    normalized: dict[str, Any] = {"scope_conditions": _scope(candidate)}
     for key in ("entity_type", "state_key"):
-        if not isinstance(candidate[key], str) or not _LABEL.fullmatch(candidate[key]):
-            raise ContractError(f"{key} must be lowercase snake_case")
+        normalized[key] = _label(candidate[key], key)
     confidence = candidate["confidence"]
     if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not 0 <= confidence <= 1:
         raise ContractError("confidence must be a number in [0, 1]")
     value = candidate["value"]
     if isinstance(value, bool) or not isinstance(value, (int, float, str)) \
-            or not str(value).strip() or (isinstance(value, str) and not value.strip()):
+            or not str(value).strip():
         raise ContractError("value must be a non-empty string or number")
-    candidate["value"] = str(value).strip()
-    unit = candidate["unit"]
-    if not isinstance(unit, str):
+    normalized["value"] = str(value).strip()
+    if not isinstance(candidate["unit"], str):
         raise ContractError("unit must be a string (empty for qualitative values)")
+    candidate.update(normalized)
     return candidate
 
 

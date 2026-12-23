@@ -252,6 +252,17 @@ def test_decompose_per_member_executor():
     assert result.triples[0]["subject"] == "US"
 
 
+def test_repaired_unconditional_triples_keep_an_empty_scope():
+    result = dispatch(_candidate(object_="the US, Japan and Australia"),
+                      "list", CHUNK, _step("decompose_per_member", {"triples": [
+                          {"subject": "US", "subject_type": "Sovereign State",
+                           "relation": "Member Of", "object": "pact",
+                           "object_type": "agreement"}]}))
+    repaired = result.triples[0]
+    assert repaired["scope_conditions"] == ""
+    assert (repaired["subject_type"], repaired["relation"]) == ("sovereign_state", "member_of")
+
+
 def test_pairwise_joint_edge_executor():
     result = dispatch(_candidate(object_="France and Canada"),
                       "compound_actor", CHUNK,

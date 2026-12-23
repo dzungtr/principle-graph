@@ -201,6 +201,61 @@ def test_stats_block_renders_required_fields():
         assert key in transcript, f"missing key in stats block: {key!r}"
 
 
+def _orchestrator_with_inputs(tmp_path, graph, *overrides):
+    """One-chunk source whose extraction returns one triple per override dict."""
+    source = tmp_path / "one.md"
+    source.write_text("# A\nrates reduce borrowing.\n", encoding="utf-8")
+    ref = chunk_markdown(source.read_text(encoding="utf-8"), source.name)[0].source_ref
+    blocks = [ToolUse("tool_use", "propose_triple",
+                      _triple(ref, "rates", "reduces", "borrowing") | override)
+              for override in overrides]
+    extractor = SequentialExtractor(FakeMessages([FakeResponse(content=blocks)]))
+    return IngestOrchestrator(extractor, FakeStore(), None, graph), source
+
+
+def test_contract_rejections_are_logged_and_counted_by_reason(tmp_path):
+    graph = InMemoryGraph()
+    orch, source = _orchestrator_with_inputs(
+        tmp_path, graph, {}, {"confidence": 2}, {"confidence": 3}, {"evidence": ""})
+    result = orch.run(source, input_fn=lambda _: "approve")
+    assert result.stats.verdict == "approved"
+    assert result.stats.committed_edges == 1
+    assert not result.stats.all_contract_rejected
+    assert len(graph.rejected) == 3
+    for record in graph.rejected:
+        assert record["stage"] == "contract"
+        assert record["decision"] == "rejected"
+        assert record["source"] == "one.md"
+        assert record["reason"]
+        assert record["candidate"]["subject"] == "rates"
+    transcript = result.stats.render()
+    assert "contract rejections: 3 of 4 extracted candidates" in transcript
+    assert "  - confidence must be a number in [0, 1]: 2" in transcript
+    assert "  - evidence must be a non-empty string: 1" in transcript
+    assert "rejected items: 0" in transcript
+
+
+def test_clean_run_reports_zero_contract_rejections(tmp_path):
+    orch, source = _orchestrator_with_inputs(tmp_path, InMemoryGraph(), {})
+    result = orch.run(source, input_fn=lambda _: "approve")
+    assert "contract rejections: 0" in result.stats.render()
+
+
+def test_all_candidates_rejected_skips_review_and_commits_nothing(tmp_path):
+    graph = InMemoryGraph()
+    orch, source = _orchestrator_with_inputs(tmp_path, graph, {"confidence": 2})
+
+    def unexpected_prompt(_prompt):
+        raise AssertionError("an empty delta must not be put up for review")
+
+    result = orch.run(source, input_fn=unexpected_prompt)
+    assert result.stats.all_contract_rejected
+    assert result.stats.verdict == "not run"
+    assert result.stats.committed_edges == 0
+    assert not graph.edges
+    assert len(graph.rejected) == 1
+
+
 def test_same_source_rerun_does_not_double_boost_confidence(tmp_path):
     """Re-ingesting the same source must not raise confidence again."""
     source = tmp_path / "demo.md"

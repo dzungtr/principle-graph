@@ -1,5 +1,9 @@
 from dataclasses import dataclass
 
+import re
+
+import pytest
+
 from principle_graph.extraction import PROPOSE_STATE_TOOL, PROPOSE_TRIPLE_TOOL, SequentialExtractor
 from principle_graph.extraction_contract import chunk_markdown
 
@@ -60,6 +64,40 @@ def test_rejects_malformed_and_wrong_source_tool_calls():
     assert not run.candidates
     assert len(run.rejected) == 1
     assert "confidence" in run.rejected[0]["reason"]
+
+
+def test_rejection_record_names_the_tool_and_never_reuses_a_prior_candidate():
+    chunks = chunk_markdown("# One\nrates reduce borrowing.", "book")
+    good = triple(chunks[0].source_ref)
+    client = FakeMessages([Response([
+        ToolUse("tool_use", "propose_triple", good),
+        ToolUse("tool_use", "propose_triple", "not an object"),
+        ToolUse("tool_use", "propose_state", {"entity": "x"}),
+    ])])
+    run = SequentialExtractor(client).run(chunks)
+    assert [r["tool"] for r in run.rejected] == ["propose_triple", "propose_state"]
+    assert run.rejected[0]["candidate"] == {}
+    assert run.rejected[0]["chunk_id"] == "chunk-1"
+    assert run.rejected[0]["source_ref"] == chunks[0].source_ref
+
+
+def test_system_prompt_states_the_snake_case_and_empty_scope_rules():
+    from principle_graph.extraction import SYSTEM_PROMPT
+    assert "snake_case" in SYSTEM_PROMPT
+    for field in ("subject_type", "relation", "object_type", "entity_type", "state_key", "domain"):
+        assert field in SYSTEM_PROMPT
+    assert "empty string" in SYSTEM_PROMPT
+
+
+@pytest.mark.parametrize("tool,field", [
+    (PROPOSE_TRIPLE_TOOL, "subject_type"), (PROPOSE_TRIPLE_TOOL, "relation"),
+    (PROPOSE_TRIPLE_TOOL, "object_type"), (PROPOSE_TRIPLE_TOOL, "domain"),
+    (PROPOSE_STATE_TOOL, "entity_type"), (PROPOSE_STATE_TOOL, "state_key"),
+])
+def test_label_schema_fields_carry_the_contract_pattern(tool, field):
+    pattern = tool["input_schema"]["properties"][field]["pattern"]
+    assert re.search(pattern, "political_party")
+    assert not re.search(pattern, "political party")
 
 
 def test_ignores_non_tool_response_content():
@@ -130,7 +168,7 @@ def test_token_ceiling_unchanged_while_decomposing_multi_actor_claim():
 
 def test_propose_triple_schema_has_optional_domain():
     properties = PROPOSE_TRIPLE_TOOL["input_schema"]["properties"]
-    assert properties["domain"] == {"type": "string"}
+    assert properties["domain"]["type"] == "string"
     assert "domain" not in PROPOSE_TRIPLE_TOOL["input_schema"]["required"]
 
 
