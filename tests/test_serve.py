@@ -104,7 +104,7 @@ def _ledger_record(n, source_ref="doc:1"):
             "scope_conditions": None, "domain": None}
 
 
-def test_lists_exactly_the_tools_with_the_reads_marked_read_only():
+def test_lists_exactly_the_served_tools_with_only_the_reads_marked_read_only():
     async def run():
         async with Client(_server(_Driver())) as client:
             return (await client.list_tools()).tools
@@ -112,8 +112,11 @@ def test_lists_exactly_the_tools_with_the_reads_marked_read_only():
     tools = anyio.run(run)
 
     assert sorted(tool.name for tool in tools) == [
-        "get_entity", "get_provenance", "ingest", "search_entities", "search_events"]
-    assert all(tool.annotations.read_only_hint for tool in tools if tool.name != "ingest")
+        "fact_check", "get_entity", "get_provenance", "ingest", "search_entities",
+        "search_events"]
+    assert sorted(tool.name for tool in tools
+                  if tool.annotations and tool.annotations.read_only_hint) == [
+        "get_entity", "get_provenance", "search_entities", "search_events"]
     assert all(tool.output_schema for tool in tools)
 
 
