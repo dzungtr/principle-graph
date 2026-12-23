@@ -16,6 +16,7 @@ import pytest
 
 from principle_graph.review import GraphDelta, ReviewResult
 
+from principle_graph.config import Settings
 from principle_graph.cli import (
     PreflightError,
     ingest_command,
@@ -24,27 +25,8 @@ from principle_graph.cli import (
 )
 
 
-class _SettingsFactory:
-    """Tiny Settings stub so tests can target a specific URI without monkeypatching env."""
-
-    def __init__(self, uri: str, database: str = "neo4j") -> None:
-        self.uri = uri
-        self.database = database
-        self.rejected_log_path = ".pg/rejected.jsonl"
-        self.repeat_mode = "keep-first"
-        self.user = "neo4j"
-        self.password = "principlegraph"
-        self.llm_base_url = "http://localhost:8000"
-        self.llm_model = "glm-5.2"
-        self.ollama_base_url = "http://localhost:11434"
-        self.ollama_model = "bge-m3"
-
-    def __class_getitem__(cls, _):
-        return cls  # for typing ergonomics
-
-
-def _settings(uri: str = "bolt://127.0.0.1:1") -> _SettingsFactory:
-    return _SettingsFactory(uri)
+def _settings(uri: str = "bolt://127.0.0.1:1") -> Settings:
+    return Settings(uri=uri, llm_model="glm-5.2")
 
 
 # ---------------------------------------------------------------------------

@@ -29,6 +29,16 @@ def canonical_source_id(value: str) -> str:
     return unicodedata.normalize("NFC", value)
 
 
+def checked_source_id(value: str) -> str:
+    """The stored form of a caller-supplied source id; raises ``ValueError``."""
+    source_id = canonical_source_id(value)
+    if not _is_source_id(source_id):
+        raise ValueError(
+            f"unusable source id {value!r}: it must not be blank or contain "
+            "':' or control characters")
+    return source_id
+
+
 def source_id_for_filename(name: str) -> str:
     """The source id a file is ingested under; raises ``ValueError`` if unusable.
 

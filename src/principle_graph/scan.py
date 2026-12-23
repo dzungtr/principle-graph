@@ -3,10 +3,10 @@
 Per-source batched lightweight scan pass that inventories candidate verbs and
 entity mentions, consolidates them deterministically first (relation registry
 exact/alias match from #96, live-graph verbs via ``list_relation_types()``,
-graph entities via the existing resolution lookups), then one LLM clustering
-call over the unmatched remainder only. Outputs a source verb menu + entity
-roster injected into every extraction chunk prompt (injection point from
-#100).
+graph entities via the existing resolution lookups), then LLM clustering over the
+unmatched remainder only, in batches so no reply grows with the source. Outputs a
+source verb menu + entity roster injected into every extraction chunk prompt
+(injection point from #100).
 
 Scan-discovered new verbs auto-append to the registry's ``proposed:`` staging
 section — git is the review gate (#96). Alias knowledge accumulates on entity
@@ -167,6 +167,9 @@ class SourceScanner:
     registry_path: str | Path | None = None
     model: str = "claude-sonnet-4-20250514"
     batch_size: int = 4
+    consolidation_batch_size: int = 80
+    scan_max_tokens: int = 16384
+    consolidation_max_tokens: int = 16384
     scan_system: str = (
         "You scan a source document and inventory candidate relation verbs and "
         "entity mentions. Report only what occurs in the supplied text. Use the "
@@ -193,6 +196,9 @@ class SourceScanner:
             registry_path=self.registry_path,
             model=self.model,
             batch_size=self.batch_size,
+            consolidation_batch_size=self.consolidation_batch_size,
+            scan_max_tokens=self.scan_max_tokens,
+            consolidation_max_tokens=self.consolidation_max_tokens,
             scan_system=self.scan_system,
             cluster_system=self.cluster_system,
         )
@@ -211,10 +217,13 @@ def scan_source(
     registry_path: str | Path | None = None,
     model: str = "claude-sonnet-4-20250514",
     batch_size: int = 4,
+    consolidation_batch_size: int = 80,
+    scan_max_tokens: int = 16384,
+    consolidation_max_tokens: int = 16384,
     scan_system: str = "Scan the supplied source text; report verbs and entity mentions via the scan_candidates tool.",
     cluster_system: str = "Cluster the unmatched candidates via the consolidate_candidates tool.",
 ) -> ScanResult:
-    """Scan one source: batched inventory → deterministic anchoring → one clustering call."""
+    """Scan one source: batched inventory → deterministic anchoring → batched clustering."""
     if relation_registry is None:
         relation_registry = load_label_registry(resolve_relation_registry_path())
     raw_verbs: list[str] = []
@@ -224,7 +233,7 @@ def scan_source(
         response = client.create(
             model=model,
             system=scan_system,
-            max_tokens=16384,
+            max_tokens=scan_max_tokens,
             tools=[SCAN_TOOL],
             tool_choice={"type": "tool", "name": "scan_candidates"},
             messages=[{"role": "user", "content": _batch_text(batch)}],
@@ -244,17 +253,19 @@ def scan_source(
     menu = set(anchored_verbs)
     roster = list(anchored_roster)
     staged: list[str] = []
-    if unmatched_verbs or unmatched_entities:
-        consolidation_calls = 1
+    clustered_entities: dict[str, RosterEntry] = {}
+    anchored_names = {r.canonical.casefold() for r in roster}
+    for verbs, entities in _candidate_batches(
+            unmatched_verbs, unmatched_entities, max(1, consolidation_batch_size)):
         clustered = client.create(
             model=model,
             system=cluster_system,
-            max_tokens=16384,
+            max_tokens=consolidation_max_tokens,
             tools=[CLUSTER_TOOL],
             tool_choice={"type": "tool", "name": "consolidate_candidates"},
-            messages=[{"role": "user", "content": _remainder_text(
-                unmatched_verbs, unmatched_entities)}],
+            messages=[{"role": "user", "content": _remainder_text(verbs, entities)}],
         )
+        consolidation_calls += 1
         payload = _tool_input(clustered, "consolidate_candidates")
         if payload is None:
             raise ScanError("consolidation call did not return a consolidate_candidates tool call")
@@ -263,17 +274,20 @@ def scan_source(
             menu.add(canonical)
             if relation_registry is not None and not relation_registry.is_known(canonical):
                 staged.append(canonical)
-        seen: set[str] = {r.canonical.casefold() for r in roster}
         for entry in payload.get("entities", ()) or ():
             canonical = str(entry.get("canonical", "")).strip()
-            if not canonical or canonical.casefold() in seen:
+            key = canonical.casefold()
+            if not canonical or key in anchored_names:
                 continue
-            seen.add(canonical.casefold())
-            roster.append(RosterEntry(
-                canonical,
-                str(entry.get("entity_type", "") or "concept"),
-                tuple(str(a) for a in entry.get("aliases", ()) or ()),
-            ))
+            aliases = tuple(str(a) for a in entry.get("aliases", ()) or ())
+            known = clustered_entities.get(key)
+            if known is None:
+                known = RosterEntry(
+                    canonical, str(entry.get("entity_type", "") or "concept"), ())
+            clustered_entities[key] = RosterEntry(
+                known.canonical, known.entity_type,
+                tuple(dict.fromkeys(known.aliases + aliases)))
+    roster.extend(clustered_entities.values())
     if staged:
         # Staging writes go to the working registry under .pg/ (issue #96):
         # seeded from the packaged file on first use, so ingestion never
@@ -334,6 +348,22 @@ def render_entity_roster(entries: Sequence[Any]) -> str:
 def _batch(chunks: Sequence[Chunk], size: int):
     for start in range(0, len(chunks), size):
         yield chunks[start:start + size]
+
+
+def _candidate_batches(verbs: Sequence[str], entities: Sequence[dict[str, str]], size: int):
+    """Split the unmatched remainder into ``(verbs, entities)`` groups of at most *size*.
+
+    Repeats are dropped and candidates sorted by name, so that surface forms
+    sharing a prefix tend to reach the same clustering call.
+    """
+    unique_verbs = {normalize_verb(v): v for v in verbs}
+    unique_entities = {
+        (str(e.get("name", "")).casefold(), str(e.get("entity_type", ""))): e for e in entities}
+    items = [(0, unique_verbs[key]) for key in sorted(unique_verbs)]
+    items += [(1, unique_entities[key]) for key in sorted(unique_entities)]
+    for batch in _batch(items, size):
+        yield ([item for kind, item in batch if kind == 0],
+               [item for kind, item in batch if kind == 1])
 
 
 def _batch_text(batch: Sequence[Chunk]) -> str:

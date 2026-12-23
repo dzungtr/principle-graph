@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Protocol, Sequence
+from typing import Any, Callable, Protocol, Sequence
 
 from .extraction_contract import (
     AS_OF_ANCHOR_RULE,
@@ -173,21 +173,27 @@ def read_publication_date(chunks: Sequence[Chunk], client: MessagesClient, *,
 class SequentialExtractor:
     """Process chunks in order, retaining only structurally valid tool calls."""
 
-    def __init__(self, client: MessagesClient, *, model: str = "claude-sonnet-4-20250514", system: str = SYSTEM_PROMPT) -> None:
+    def __init__(self, client: MessagesClient, *, model: str = "claude-sonnet-4-20250514", system: str = SYSTEM_PROMPT,
+                 max_tokens: int = 16384) -> None:
         self.client = client
+        self.max_tokens = max_tokens
         self.model = model
         self.system = system
 
     def run(self, chunks: Sequence[Chunk], *, verb_menu: Sequence[str] = (),
-            entity_roster: Sequence[str] = (), published: str = "") -> ExtractionRun:
+            entity_roster: Sequence[str] = (), published: str = "",
+            on_chunk: Callable[[int, int], None] | None = None) -> ExtractionRun:
+        """``on_chunk(done, total)`` fires before each chunk; its errors propagate."""
         # Issue #102: the two-pass scan's verb menu + entity roster ride every
         # chunk prompt; empty menus render the pre-scan prompt unchanged.
         scratch = ExtractionRun()
-        for chunk in chunks:
+        for done, chunk in enumerate(chunks):
+            if on_chunk is not None:
+                on_chunk(done, len(chunks))
             response = self.client.create(
                 model=self.model,
                 system=self.system,
-                max_tokens=16384,
+                max_tokens=self.max_tokens,
                 tools=[PROPOSE_TRIPLE_TOOL, PROPOSE_STATE_TOOL],
                 tool_choice={"type": "auto"},
                 messages=[{"role": "user", "content": self._chunk_prompt(

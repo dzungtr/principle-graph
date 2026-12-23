@@ -132,7 +132,9 @@ Before any extraction, the orchestrator runs a lightweight per-source scan pass.
 inventories candidate relation verbs and entity mentions over batched chunks with one
 tool (`scan_candidates`), then consolidates them deterministically: relation-registry
 exact/alias matches, live-graph verbs, and existing graph entities anchor first, and
-one LLM clustering call runs over the unmatched remainder only (`consolidate_candidates`).
+LLM clustering runs over the unmatched remainder only (`consolidate_candidates`), in calls of
+at most `PG_CONSOLIDATION_BATCH_SIZE` candidates whose results are merged. Surface forms that
+land in different calls are only unified if both calls pick the same canonical name.
 
 The output is a **verb menu** (the source's consolidated relation vocabulary) and an
 **entity roster** (canonical names plus alias hints). Both are injected into every

@@ -66,9 +66,9 @@ class _LLM:
         return VerdictOutput("support", 0.8, "because")
 
 
-def _server(ledger, searcher=None, llm=None):
+def _server(ledger, searcher=None, llm=None, ingest=None):
     return serve.build_server(serve.Services(
-        queries=None, ledger=ledger,
+        queries=None, ledger=ledger, ingest=ingest,
         fact_checker=serve.FactChecker(searcher or _Searcher(), llm or _LLM(), "m")))
 
 
@@ -202,18 +202,35 @@ def test_cancelling_mid_page_appends_no_verdicts():
     assert ledger.saved == []
 
 
-def test_fact_check_does_not_wait_for_a_lock(monkeypatch):
-    locks = []
-    run_long = serve.run_long
+def test_fact_check_runs_while_an_ingest_holds_the_lock():
+    gate, ingesting, finished = threading.Event(), threading.Event(), threading.Event()
 
-    async def spy(ctx, work, **kwargs):
-        locks.append(kwargs.get("lock"))
-        return await run_long(ctx, work, **kwargs)
+    def blocked_ingest(_content, _source_id, _repeat_mode, _on_progress):
+        ingesting.set()
+        gate.wait(10)
+        finished.set()
+        raise ValueError("released")
 
-    monkeypatch.setattr(serve, "run_long", spy)
+    ledger = _Ledger([_row(1)])
+    server = _server(ledger, ingest=blocked_ingest)
 
-    assert not _call(_server(_Ledger([_row(1)])), {"source_id": "doc"}).is_error
-    assert locks == [None]
+    async def run():
+        async with Client(server) as client:
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(client.call_tool, "ingest",
+                                 {"content": "text", "source_id": "doc"})
+                try:
+                    with anyio.fail_after(5):
+                        while not ingesting.is_set():
+                            await anyio.sleep(0.005)
+                        result = await client.call_tool("fact_check", {"source_id": "doc"})
+                    assert not finished.is_set()
+                finally:
+                    gate.set()
+        return result
+
+    assert not anyio.run(run).is_error
+    assert [receipt.subject for receipt in ledger.saved] == ["s001"]
 
 
 def test_check_scope_without_a_limit_checks_every_row_in_store_order():

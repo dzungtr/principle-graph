@@ -72,14 +72,15 @@ def render_delta(delta: GraphDelta) -> str:
 
 
 def review_delta(delta: GraphDelta, input_fn: Callable[[str], str] = input,
-                 flagged_notes: Sequence[str] = ()) -> ReviewResult:
-    print(render_delta(delta))
+                 flagged_notes: Sequence[str] = (),
+                 emit: Callable[[str], None] = print) -> ReviewResult:
+    emit(render_delta(delta))
     # Mode-2 review visibility (issue #101): dispatch-flagged candidates render
     # before the decision prompt so the reviewer sees what was not reshaped.
     if flagged_notes:
-        print("Dispatch-flagged candidates (visible for review):")
+        emit("Dispatch-flagged candidates (visible for review):")
         for note in flagged_notes:
-            print(f"  - {note}")
+            emit(f"  - {note}")
     rejected: list[dict[str, object]] = []
     while True:
         decision = input_fn("[a]pprove, [r]eject, or [e]dit confidence: ").strip().lower()
@@ -90,15 +91,15 @@ def review_delta(delta: GraphDelta, input_fn: Callable[[str], str] = input,
             return ReviewResult(GraphDelta(), rejected)
         if decision in {"e", "edit"}:
             if not delta.new_edges:
-                print("No editable edges in this delta.")
+                emit("No editable edges in this delta.")
                 continue
             try:
                 confidence = float(input_fn("New confidence (0.0-1.0): "))
             except ValueError:
-                print("Confidence must be a number.")
+                emit("Confidence must be a number.")
                 continue
             if not 0 <= confidence <= 1:
-                print("Confidence must be between 0.0 and 1.0.")
+                emit("Confidence must be between 0.0 and 1.0.")
                 continue
             edited = replace(delta.new_edges[0], confidence=confidence)
             delta = replace(
@@ -106,9 +107,9 @@ def review_delta(delta: GraphDelta, input_fn: Callable[[str], str] = input,
                 new_edges=[edited, *delta.new_edges[1:]],
                 raw_candidates=_propagate_edit_to_candidates(delta.raw_candidates, edited),
             )
-            print(render_delta(delta))
+            emit(render_delta(delta))
             continue
-        print("Choose approve, reject, or edit.")
+        emit("Choose approve, reject, or edit.")
 
 
 def _propagate_edit_to_candidates(candidates: list[GraphEdge], edited: GraphEdge) -> list[GraphEdge]:
@@ -156,11 +157,13 @@ def _rejection_records(delta: GraphDelta) -> list[dict[str, object]]:
 
 def review_and_commit(delta: GraphDelta, writer: _GraphWriter,
                       input_fn: Callable[[str], str] = input,
-                      flagged_notes: Sequence[str] = ()) -> ReviewResult:
+                      flagged_notes: Sequence[str] = (),
+                      emit: Callable[[str], None] = print) -> ReviewResult:
     """Review a complete delta and commit only the approved verdict."""
     from .reduction import commit_delta
 
-    result = review_delta(delta, input_fn=input_fn, flagged_notes=flagged_notes)
+    result = review_delta(delta, input_fn=input_fn, flagged_notes=flagged_notes,
+                          emit=emit)
     for record in result.rejected:
         writer.record_rejected(record)
     if result.approved != GraphDelta():

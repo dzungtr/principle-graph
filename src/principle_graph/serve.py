@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 from . import runtime
 from .config import Settings
 from .factcheck import VerdictLLM, VerdictReceipt, WebSearch, check_scope
+from .ingest import IngestOutcome
 from .ledger import canonical_source_id
 from .neo4j import Neo4jLedger
 from .paging import page
@@ -50,6 +51,7 @@ class Services:
 
     queries: GraphQueries
     ledger: Neo4jLedger
+    ingest: Callable[..., IngestOutcome]
     fact_checker: FactChecker | None = None
 
 
@@ -261,6 +263,40 @@ def build_server(services: Services) -> MCPServer:
             return Provenance(source_id=source_id, results=claims, total=paged["total"],
                               next_offset=paged["next_offset"])
 
+    ingest_lock = anyio.Lock()
+
+    @server.tool()
+    async def ingest(ctx: Context, content: str, source_id: str,
+                     repeat_mode: Literal["keep-first", "refresh"] = "keep-first"
+                     ) -> IngestOutcome:
+        """Extract claims from a whole document and add them to the graph.
+
+        Pass the full Markdown or plain text as content. It commits immediately
+        and cannot be undone: nobody reviews the delta first.
+
+        Reuse one stable source_id per document: the same text under two ids
+        counts as independent support and inflates confidence. No ':' in it.
+
+        repeat_mode: for claims this source already stored, "keep-first" leaves
+        them as they are and "refresh" replaces them.
+
+        Ingests run one at a time, so a call may wait. Cancelling before the
+        commit stage writes nothing to the graph.
+
+        The returned lists and committed_* counts describe the proposed delta,
+        not a diff of the graph. new_entities includes entities that already
+        existed. Relations are as extracted and may be stored under another
+        name or direction. A resend can list edges or confidence changes
+        although the stored claims were left alone.
+        """
+        try:
+            return await run_long(
+                ctx, lambda on_progress: services.ingest(
+                    content, source_id, repeat_mode, on_progress),
+                lock=ingest_lock)
+        except Exception as error:
+            raise ToolError(f"Ingest failed: {error}") from error
+
     @server.tool()
     async def fact_check(ctx: Context,
                          source_id: str | None = None,
@@ -388,6 +424,7 @@ def run(settings: Settings, listener: socket.socket) -> None:
         _, searcher, llm = runtime.build_fact_check(settings, driver)
         services = Services(
             *runtime.build_reads(settings, driver, runtime.build_embedder(settings)),
+            ingest=runtime.build_content_ingest(settings, driver),
             fact_checker=FactChecker(searcher, llm, settings.llm_model))
         http_server(build_server(services), listener).run(sockets=[listener])
     finally:

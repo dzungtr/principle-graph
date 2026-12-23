@@ -6,11 +6,15 @@ driver as an argument, so a long-lived process can share one across calls.
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
+from functools import partial
 from typing import Any
 
+from . import schema
 from .config import Settings
 from .extraction import SequentialExtractor, read_publication_date
 from .factcheck import HtmlWebSearcher, LocalVerdictLLM
+from .ingest import IngestOutcome, ingest_content
 from .label_registry import (
     default_entity_registry_path,
     ensure_working_registry,
@@ -81,6 +85,18 @@ def build_dispatcher(settings: Settings) -> Any:
     )
 
 
+def build_messages_client(settings: Settings) -> OpenAICompatibleMessagesClient:
+    """The LLM gateway client shared by ingest and fact-check."""
+    return OpenAICompatibleMessagesClient(
+        base_url=settings.llm_base_url,
+        model=settings.llm_model,
+        api_key=settings.llm_api_key,
+        timeout=settings.llm_timeout,
+        retries=settings.llm_retries,
+        reasoning_effort=settings.reasoning_effort,
+    )
+
+
 class _EdgeLoaderAdapter:
     """Adapt the module-level ``load_existing_edges`` function to the loader protocol."""
 
@@ -110,12 +126,9 @@ def build_ingest(settings: Settings, driver: Any, embedder: Any | None, *,
                               entity_registry=entity_registry)
     store = StagedStore(Neo4jEntityStore(driver, database=settings.database))
     writer.evidence_embedder = embedder
-    messages = OpenAICompatibleMessagesClient(
-        base_url=settings.llm_base_url,
-        model=settings.llm_model,
-        api_key="local-placeholder",
-    )
-    extractor = SequentialExtractor(client=messages, model=settings.llm_model)
+    messages = build_messages_client(settings)
+    extractor = SequentialExtractor(client=messages, model=settings.llm_model,
+                                    max_tokens=settings.extraction_max_tokens)
     # Issue #102 two-pass scan: one scanner over the same LLM seam, the
     # relation registry (its staging section is the auto-append target), the
     # entity-type registry, and the live-graph store seam. The staging write
@@ -130,6 +143,10 @@ def build_ingest(settings: Settings, driver: Any, embedder: Any | None, *,
         entity_registry=entity_registry,
         registry_path=working_registry,
         model=settings.llm_model,
+        batch_size=settings.scan_batch_size,
+        consolidation_batch_size=settings.consolidation_batch_size,
+        scan_max_tokens=settings.scan_max_tokens,
+        consolidation_max_tokens=settings.consolidation_max_tokens,
     )
     return IngestOrchestrator(
         extractor=extractor,
@@ -147,6 +164,25 @@ def build_ingest(settings: Settings, driver: Any, embedder: Any | None, *,
     )
 
 
+def build_content_ingest(settings: Settings, driver: Any) -> Callable[..., IngestOutcome]:
+    """``ingest(content, source_id, repeat_mode, on_progress)`` over a shared driver."""
+    def build(repeat_mode: str) -> IngestOrchestrator:
+        return build_ingest(
+            settings, driver, build_embedder(settings), repeat_mode=repeat_mode,
+            novelty_filter=build_novelty_filter(settings),
+            dispatcher=build_dispatcher(settings))
+
+    preflight = partial(schema.preflight, lambda: connect(settings),
+                        uri=settings.uri, database=settings.database)
+
+    def ingest(content: str, source_id: str, repeat_mode: str,
+               on_progress: Any) -> IngestOutcome:
+        return ingest_content(content, source_id, repeat_mode, on_progress,
+                              api_key=decisions_api_key(), preflight=preflight, build=build)
+
+    return ingest
+
+
 def build_reads(settings: Settings, driver: Any,
                 embedder: Any | None) -> tuple[GraphQueries, Neo4jLedger]:
     """The read-side seams over a shared driver and embedder."""
@@ -158,9 +194,6 @@ def build_reads(settings: Settings, driver: Any,
 def build_fact_check(settings: Settings, driver: Any) -> tuple[Neo4jLedger, HtmlWebSearcher, LocalVerdictLLM]:
     """Fact-check seams: ledger, DuckDuckGo searcher, local verdict LLM."""
     ledger = Neo4jLedger(driver, database=settings.database)
-    messages = OpenAICompatibleMessagesClient(
-        base_url=settings.llm_base_url, model=settings.llm_model,
-        api_key="local-placeholder",
-    )
+    messages = build_messages_client(settings)
     llm = LocalVerdictLLM(messages, model=settings.llm_model)
     return ledger, HtmlWebSearcher(), llm

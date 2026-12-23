@@ -15,7 +15,7 @@ The package stays flat. Layers are a convention over module names:
 |---|---|---|
 | Interface | `cli`, `serve` | everything below |
 | Composition root | `runtime` | everything below |
-| Use cases | `orchestrator`, `factcheck.check_scope` | adapters' protocols, domain |
+| Use cases | `orchestrator`, `ingest`, `factcheck.check_scope` | adapters' protocols, domain |
 | Adapters | `neo4j`, `queries`, `schema`, `embedder`, `llm_gateway` | domain |
 | Domain | `ledger`, `state`, `normalization`, `label_registry`, `extraction_contract`, `extraction`, `reduction`, `paging`, `review`, `resolution`, `scan`, `novelty`, `dispatch`, `fanout`, `config` | each other |
 
