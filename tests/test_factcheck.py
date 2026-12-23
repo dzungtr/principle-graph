@@ -218,6 +218,10 @@ class _FakeSession:
             })
             return _Result([_Record(id=params["verdict_id"])])
         if "(v:Verdict)-[:CHECKS]->(e)" in query:
+            # Edges run row -> :Source (ADR-0004); like Neo4j, a pattern
+            # walking the other way matches nothing.
+            if "(src:Source {id: $source_id})<-[:FROM_SOURCE]-" not in query:
+                return _Result([])
             return _Result([
                 _Record(subject=i[0], relation=i[1], object=i[2], source_ref=i[3],
                         **{k: v[k] for k in ("verdict", "confidence",
@@ -226,6 +230,7 @@ class _FakeSession:
                 for v, i in sorted(
                     ((v, v["checks"]) for v in g["verdicts"]),
                     key=lambda pair: pair[0]["id"])
+                if i[3].split(":", 1)[0] == params["source_id"]
             ])
         raise AssertionError(f"fake does not handle query: {query}")
 
@@ -313,6 +318,7 @@ def test_verdicts_for_source_walk(graph):
     assert len(out) == 1
     assert out[0]["verdict"] == "support"
     assert out[0]["source_ref"] == "book-1:ch-1"
+    assert _writer(graph).verdicts_for_source("book-2") == []
 
 
 # --- local verdict LLM (rides the extraction transport, ADR-0001) --------
