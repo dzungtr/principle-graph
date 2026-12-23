@@ -235,7 +235,7 @@ variables (all optional; defaults shown):
 | `MODEL_GATEWAY_URL` | `http://localhost:8000` | OpenAI-compatible extraction gateway |
 | `LLM_MODEL` / `MODEL_GATEWAY_MODEL` | `z-ai/glm-5.3-flash` | Extraction model id |
 | `MODEL_GATEWAY_API_KEY` | `local-placeholder` | Bearer token sent to the gateway |
-| `PG_LLM_TIMEOUT` | `60` | Seconds to wait on a gateway request |
+| `PG_LLM_TIMEOUT` | `60` | Seconds a gateway request may sit without receiving data (not a cap on total call time) |
 | `PG_LLM_RETRIES` | `2` | Extra attempts after an unusable reply (truncated, malformed, missing tool call, provider error); HTTP and network errors are not retried |
 | `PG_REASONING_EFFORT` | unset | `reasoning_effort` sent to the gateway: `max`, `xhigh`, `high`, `medium`, `low`, `minimal` or `none`; unset keeps the model's default |
 | `PG_SCAN_MAX_TOKENS` | `16384` | Output token limit per scan call |
