@@ -355,11 +355,12 @@ def test_main_ingest_wires_yes_flag(monkeypatch, tmp_path: Path):
     captured: dict[str, object] = {}
 
     def _fake_ingest(settings, path, *, yes=False, input_fn=None, out=None,
-                     repeat_mode=None, no_novelty_filter=False):
+                     repeat_mode=None, no_novelty_filter=False, published=None):
         captured["yes"] = yes
         captured["path"] = path
         captured["repeat_mode"] = repeat_mode
         captured["no_novelty_filter"] = no_novelty_filter
+        captured["published"] = published
         return 0
 
     monkeypatch.setattr("principle_graph.cli.ingest_command", _fake_ingest)
@@ -371,6 +372,9 @@ def test_main_ingest_wires_yes_flag(monkeypatch, tmp_path: Path):
     assert captured["yes"] is True
     assert main(["ingest", str(source), "--no-novelty-filter"]) == 0
     assert captured["no_novelty_filter"] is True
+    assert captured["published"] is None
+    assert main(["ingest", str(source), "--published", "2031-03-10"]) == 0
+    assert captured["published"] == "2031-03-10"
 
 
 # ---------------------------------------------------------------------------
@@ -773,3 +777,12 @@ def test_ingest_folder_exits_5_when_every_candidate_is_rejected_and_continues(
     records = [json.loads(line) for line in
                (tmp_path / "rejected.jsonl").read_text().splitlines()]
     assert [(r["stage"], r["source"]) for r in records] == [("contract", "a.md")]
+
+
+@pytest.mark.parametrize("value", ["Autumn 2026", "2026", "2026-13-01", ""])
+def test_ingest_command_rejects_non_iso_published(tmp_path: Path, value):
+    err = io.StringIO()
+    with redirect_stderr(err):
+        code = ingest_command(_settings(), str(tmp_path), published=value)
+    assert code == 2
+    assert "--published" in err.getvalue()

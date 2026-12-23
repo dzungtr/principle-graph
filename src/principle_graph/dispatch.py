@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from .extraction_contract import (
+    AS_OF_ANCHOR_RULE,
     AS_OF_DESCRIPTION,
     Chunk,
     ContractError,
@@ -174,7 +175,7 @@ REQUIRED_PAYLOAD: dict[str, tuple[str, ...]] = {
 
 STEP_INSTRUCTIONS: dict[str, str] = {
     "to_state": ("Route the measurement onto an entity as state (entity, state_key, value, unit, as_of). "
-                 f"as_of: {AS_OF_DESCRIPTION}"),
+                 f"as_of: {AS_OF_DESCRIPTION} {AS_OF_ANCHOR_RULE}"),
     "to_scope": "Keep the relation but move the qualitative value into scope text (scope).",
     "decompose": "Split the proposition into separate atomic triples (triples[]).",
     "decompose_per_member": "One triple per enumerated member (triples[]).",
@@ -185,7 +186,7 @@ STEP_INSTRUCTIONS: dict[str, str] = {
     "normalize_name": "Bare canonical name plus qualifier (name, qualifier).",
     "missing_endpoint": "Supply the missing self-loop endpoint (endpoint, endpoint_type).",
     "reflexive_state": ("The subject holds a state about itself (entity, state_key, value, unit, as_of). "
-                        f"as_of: {AS_OF_DESCRIPTION}"),
+                        f"as_of: {AS_OF_DESCRIPTION} {AS_OF_ANCHOR_RULE}"),
     "pass_flagged": "Pass the candidate through flagged for Mode-2 review.",
     "drop_noise": "Not knowledge; drop to the rejected log.",
 }
@@ -224,7 +225,7 @@ class JevDispatchClient:
         self._transport = transport or self._request
 
     def decide(self, candidate: Mapping[str, Any], guard_class: str,
-               chunk: Chunk) -> DispatchStep:
+               chunk: Chunk, *, published: str = "") -> DispatchStep:
         menu = CATEGORY_MENUS.get(guard_class)
         if not menu:
             raise DispatchError(f"no handling menu for guard class {guard_class!r}")
@@ -238,6 +239,7 @@ class JevDispatchClient:
                 "claim": f"{candidate['subject']} {relation_as_words} {candidate['object']}",
                 "evidence": str(candidate.get("evidence", "")),
                 "chunk": chunk.text,
+                "publication_date": published or "unknown",
             },
             "questions": {"repair": {
                 "type": "choice",
@@ -288,7 +290,7 @@ class JevDispatchClient:
 
 class Dispatcher(Protocol):
     def decide(self, candidate: Mapping[str, Any], guard_class: str,
-               chunk: Chunk) -> DispatchStep: ...
+               chunk: Chunk, *, published: str = "") -> DispatchStep: ...
 
 
 # --- outcomes ---------------------------------------------------------------
@@ -432,10 +434,11 @@ def _member_triples(candidate: Mapping[str, Any], members: Any,
 # --- dispatch: one Jev call per guard-flagged candidate ----------------------
 
 def dispatch(candidate: Mapping[str, Any], guard_class: str, chunk: Chunk,
-             client: Dispatcher) -> RepairedCandidate | Dropped:
+             client: Dispatcher, *, published: str = "") -> RepairedCandidate | Dropped:
     """Classified candidate in, executable repair (or auditable drop) out."""
     try:
-        step = client.decide(candidate, guard_class, chunk)
+        anchor = {"published": published} if published else {}
+        step = client.decide(candidate, guard_class, chunk, **anchor)
     except DispatchError:
         raise  # unreachable dispatcher: hard abort of ingest
     choice = step.choice

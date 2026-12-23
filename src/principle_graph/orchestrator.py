@@ -82,6 +82,10 @@ class IngestStats:
     rejected_count: int
     rejected_log_path: str
     elapsed_seconds: float
+    # The date relative as_of expressions were resolved against; "" when neither
+    # the document nor --published gave one.
+    published: str = ""
+    published_override: bool = False
     # Extraction-contract rejections (distinct from Mode-2 ``rejected_count``):
     # every tool call the model made, and why the refused ones were refused.
     extracted_candidates: int = 0
@@ -137,6 +141,10 @@ class IngestStats:
             "End-to-end ingest transcript",
             "===========================",
             f"source: {self.source}",
+            "publication date: " + (
+                f"{self.published} ({'--published' if self.published_override else 'from document'})"
+                if self.published else
+                "unknown; relative dates are unanchored (set it with --published)"),
             f"chunks processed sequentially: {', '.join(self.chunks_sequential)}",
             f"extraction requests: {self.extraction_requests}",
             f"embedding requests: {self.embedding_requests}",
@@ -255,6 +263,8 @@ class IngestOrchestrator:
         entity_registry: "LabelRegistry | None" = None,
         scanner: "Any | None" = None,
         dispatcher: "Dispatcher | None" = None,
+        date_reader: "Callable[[Sequence[Chunk], str], str] | None" = None,
+        published: str = "",
     ) -> None:
         self.extractor = extractor
         self.store = store if isinstance(store, StagedStore) else StagedStore(store)
@@ -277,6 +287,10 @@ class IngestOrchestrator:
         # Issue #101 mis-shape dispatch: ``None`` opts the seam out entirely
         # (novelty-filter precedent) — guards do not run and nothing dispatches.
         self.dispatcher = dispatcher
+        # Publication date: ``published`` overrides; otherwise ``date_reader``
+        # reads it once per source.
+        self.date_reader = date_reader
+        self.published = published
 
     def run(
         self,
@@ -287,6 +301,9 @@ class IngestOrchestrator:
         started = monotonic()
         self.store.discard()
         chunk_list, source_id = load_source(source_path)
+        published = self.published
+        if not published and self.date_reader is not None:
+            published = self.date_reader(chunk_list, source_id)
         # Issue #102 two-pass: scan + consolidate first; the menu and roster
         # inject into every chunk prompt below. Any scan failure aborts here.
         scan_calls = consolidation_calls = 0
@@ -300,7 +317,8 @@ class IngestOrchestrator:
                 for entry in scan.entity_roster)
             scan_calls = scan.scan_calls
             consolidation_calls = scan.consolidation_calls
-        run = self._extract(chunk_list, verb_menu=verb_menu, entity_roster=entity_roster)
+        run = self._extract(chunk_list, verb_menu=verb_menu, entity_roster=entity_roster,
+                            published=published)
         # Logged before dispatch and the novelty gate so an abort there cannot
         # lose them. Counted before those stages reshape the candidate stream.
         self._record_contract_rejections(run, source_id)
@@ -317,7 +335,8 @@ class IngestOrchestrator:
             "steps": {}, "flagged": [],
         }
         if self.dispatcher is not None:
-            self._dispatch(run, {c.source_ref: c for c in chunk_list}, dispatch_stats)
+            self._dispatch(run, {c.source_ref: c for c in chunk_list}, dispatch_stats,
+                           published=published)
         # ADR-0006 novelty gate: after extract, before resolve. ``None`` (opt-out)
         # keeps the current behavior with zero Jev calls. A filter failure raises
         # out of ``run`` — the ingest aborts with no partial state.
@@ -375,6 +394,8 @@ class IngestOrchestrator:
         committed_edges = len(delta.new_edges) + len(delta.updated_edges)
         stats = IngestStats(
             source=source_id,
+            published=published,
+            published_override=bool(self.published),
             chunks_sequential=run.completed_chunks,
             extraction_requests=self._extraction_calls(run),
             embedding_requests=self._embedding_calls(run),
@@ -422,12 +443,15 @@ class IngestOrchestrator:
         return transaction(self.store.store) if callable(transaction) else nullcontext()
 
     def _extract(self, chunks: Sequence[Chunk], *, verb_menu: Sequence[str] = (),
-                 entity_roster: Sequence[str] = ()) -> ExtractionRun:
-        # Legacy extraction seams (fakes without scan support) keep the plain
-        # ``run(chunks)`` call shape; kwargs ride only when scan output exists.
-        if not verb_menu and not entity_roster:
-            return self.extractor.run(chunks)
-        return self.extractor.run(chunks, verb_menu=verb_menu, entity_roster=entity_roster)
+                 entity_roster: Sequence[str] = (), published: str = "") -> ExtractionRun:
+        # Legacy extraction seams keep the plain ``run(chunks)`` call shape;
+        # kwargs ride only when there is something to pass.
+        kwargs: dict[str, Any] = {}
+        if verb_menu or entity_roster:
+            kwargs.update(verb_menu=verb_menu, entity_roster=entity_roster)
+        if published:
+            kwargs["published"] = published
+        return self.extractor.run(chunks, **kwargs)
 
     def _record_contract_rejections(self, run: ExtractionRun, source_id: str) -> None:
         """One rejected-log record per candidate the extraction contract refused."""
@@ -439,7 +463,7 @@ class IngestOrchestrator:
                 **record, "stage": "contract", "decision": "rejected", "source": source_id})
 
     def _dispatch(self, run: ExtractionRun, chunk_by_ref: Mapping[str, Chunk],
-                  stats: dict[str, Any]) -> None:
+                  stats: dict[str, Any], *, published: str = "") -> None:
         """Classify every extracted triple; dispatch flagged ones (issue #101).
 
         Guards classify only. Flag-free candidates bypass with zero dispatch
@@ -462,7 +486,8 @@ class IngestOrchestrator:
                 raise DispatchError(
                     f"dispatch grounding lost: no chunk for {candidate['source_ref']!r}")
             stats["calls"] += 1
-            result = dispatch_candidate(candidate, guard_class, chunk, self.dispatcher)
+            result = dispatch_candidate(candidate, guard_class, chunk, self.dispatcher,
+                                        published=published)
             if isinstance(result, Dropped):
                 stats["dropped"] += 1
                 stats["steps"][result.verdict] = stats["steps"].get(result.verdict, 0) + 1
