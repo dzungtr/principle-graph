@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import runtime, schema
-from .config import Settings
+from .config import ConfigError, Settings
 from .extraction_contract import publication_date
 from .factcheck import check_scope, fact_check_notice
 from .label_registry import default_registry_path, ensure_working_registry
@@ -930,7 +930,11 @@ def main(argv: list[str] | None = None) -> int:
         # Bare `pg query` / `pg entity` with no subcommand: usage error, not a crash.
         print("Missing subcommand; see `pg --help`.", file=sys.stderr)
         return 2
-    return handler(args)
+    try:
+        return handler(args)
+    except ConfigError as error:
+        print(f"Invalid configuration: {error}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

@@ -115,8 +115,8 @@ class IngestStats:
     # Unknown state keys passed through uncanonicalized (never-reject stance),
     # per-key occurrence counts; empty when all keys canonicalized.
     unknown_state_keys: tuple[tuple[str, int], ...] = ()
-    # Issue #102 two-pass scan: batched scan calls + the one clustering
-    # consolidation call; zeroed when no scanner is wired.
+    # Issue #102 two-pass scan: batched scan calls + batched clustering
+    # consolidation calls; zeroed when no scanner is wired.
     scan_calls: int = 0
     consolidation_calls: int = 0
     # Issue #101 mis-shape dispatch: guards classify, Jev decides, pipeline

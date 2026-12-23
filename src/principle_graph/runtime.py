@@ -80,6 +80,18 @@ def build_dispatcher(settings: Settings) -> Any:
     )
 
 
+def build_messages_client(settings: Settings) -> OpenAICompatibleMessagesClient:
+    """The LLM gateway client shared by ingest and fact-check."""
+    return OpenAICompatibleMessagesClient(
+        base_url=settings.llm_base_url,
+        model=settings.llm_model,
+        api_key=settings.llm_api_key,
+        timeout=settings.llm_timeout,
+        retries=settings.llm_retries,
+        reasoning_effort=settings.reasoning_effort,
+    )
+
+
 class _EdgeLoaderAdapter:
     """Adapt the module-level ``load_existing_edges`` function to the loader protocol."""
 
@@ -109,12 +121,9 @@ def build_ingest(settings: Settings, driver: Any, embedder: Any | None, *,
                               entity_registry=entity_registry)
     store = StagedStore(Neo4jEntityStore(driver, database=settings.database))
     writer.evidence_embedder = embedder
-    messages = OpenAICompatibleMessagesClient(
-        base_url=settings.llm_base_url,
-        model=settings.llm_model,
-        api_key="local-placeholder",
-    )
-    extractor = SequentialExtractor(client=messages, model=settings.llm_model)
+    messages = build_messages_client(settings)
+    extractor = SequentialExtractor(client=messages, model=settings.llm_model,
+                                    max_tokens=settings.extraction_max_tokens)
     # Issue #102 two-pass scan: one scanner over the same LLM seam, the
     # relation registry (its staging section is the auto-append target), the
     # entity-type registry, and the live-graph store seam. The staging write
@@ -129,6 +138,10 @@ def build_ingest(settings: Settings, driver: Any, embedder: Any | None, *,
         entity_registry=entity_registry,
         registry_path=working_registry,
         model=settings.llm_model,
+        batch_size=settings.scan_batch_size,
+        consolidation_batch_size=settings.consolidation_batch_size,
+        scan_max_tokens=settings.scan_max_tokens,
+        consolidation_max_tokens=settings.consolidation_max_tokens,
     )
     return IngestOrchestrator(
         extractor=extractor,
@@ -149,9 +162,6 @@ def build_ingest(settings: Settings, driver: Any, embedder: Any | None, *,
 def build_fact_check(settings: Settings, driver: Any) -> tuple[Neo4jLedger, HtmlWebSearcher, LocalVerdictLLM]:
     """Fact-check seams: ledger, DuckDuckGo searcher, local verdict LLM."""
     ledger = Neo4jLedger(driver, database=settings.database)
-    messages = OpenAICompatibleMessagesClient(
-        base_url=settings.llm_base_url, model=settings.llm_model,
-        api_key="local-placeholder",
-    )
+    messages = build_messages_client(settings)
     llm = LocalVerdictLLM(messages, model=settings.llm_model)
     return ledger, HtmlWebSearcher(), llm
