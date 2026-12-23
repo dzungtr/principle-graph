@@ -192,6 +192,13 @@ ingestion writes the link automatically. Existing graphs backfill with:
 pg backfill-sources
 ```
 
+Entities without a name embedding are invisible to `pg query entity` and to
+semantic resolution. Embed them with (idempotent, needs Ollama):
+
+```bash
+pg backfill-entity-embeddings
+```
+
 The pass is idempotent: a second run changes no state. The denormalized
 `source_ref` string on rows is untouched — ledger identity depends on it — and
 rows whose reference lacks a valid source id prefix are reported as errors

@@ -15,6 +15,13 @@ Checks run in this order, stopping when an outcome is decisive:
    then compare registered aliases and names. An exact normalized name/type match
    auto-resolves. A fuzzy name match is eligible to auto-resolve only at a similarity of
    `0.90` or higher. Below `0.90`, continue to the next layer.
+   **Reordered words** ("joint EU debt" / "EU joint debt"): a same-type name or alias
+   made of the same words in another order is checked here, before semantic similarity.
+   It auto-resolves only when exactly one such entity has cosine similarity of `0.95` or
+   higher and neither form has a directional marker (a hyphen, slash, arrow or colon
+   between words, or a preposition such as "of", "for", "vs"). Otherwise it queues.
+   Embeddings score swapped names highly, so a markerless directional pair ("dollar euro
+   rate" / "euro dollar rate") can still merge.
 2. **Semantic similarity:** compare the candidate embedding with existing entities of the
    same type using local `bge-m3` cosine similarity (ADR-0001). A score of `0.85` or higher is a semantic
    match; it auto-resolves only when the top candidate leads the second candidate by at

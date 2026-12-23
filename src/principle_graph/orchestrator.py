@@ -11,7 +11,7 @@ identity and keep-first leaves it untouched (ADR-0002), so aggregates cannot wob
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from time import monotonic
 from typing import Any, Callable, Mapping, Protocol, Sequence
@@ -482,8 +482,8 @@ class IngestOrchestrator:
             # Per the ingest v1 spec, ambiguity-queue outcomes default to create-new.
             # If a resolution lacks a canonical (i.e. ambiguity queue without override),
             # materialize a fresh identity so the assembled delta includes the candidate.
-            s_resolution = self._ensure_create_new(subject)
-            o_resolution = self._ensure_create_new(obj)
+            s_resolution = self._create_new(subject)
+            o_resolution = self._create_new(obj)
             if s_resolution.canonical is None or o_resolution.canonical is None:
                 continue
             s_name = s_resolution.canonical.name
@@ -557,7 +557,7 @@ class IngestOrchestrator:
                                   entity_registry=self.entity_registry)
         committed = 0
         for state in approved_states:
-            resolution = self._ensure_create_new(resolver.resolve(
+            resolution = self._create_new(resolver.resolve(
                 state.entity, state.entity_type, source_ref=state.source_ref))
             if resolution.canonical is None:
                 continue
@@ -574,6 +574,7 @@ class IngestOrchestrator:
                              scope_conditions=state.scope_conditions,
                              source_ref=state.source_ref,
                              unknown_key=state.unknown_key,
+                             entity_embedding=resolution.canonical.embedding,
                          ))
         return committed
 
@@ -587,6 +588,16 @@ class IngestOrchestrator:
         embedding = tuple(canonical.embedding) if canonical.embedding else None
         return GraphEntity(canonical.name, canonical.type,
                            embedding=embedding, aliases=aliases)
+
+    def _create_new(self, resolution) -> Any:
+        """:meth:`_ensure_create_new`, embedding the forced identity when possible."""
+        ensured = self._ensure_create_new(resolution)
+        if ensured is resolution or self.embedder is None:
+            return ensured
+        embedding = self.embedder.embed(ensured.canonical.name)
+        if embedding is None:
+            return ensured
+        return replace(ensured, canonical=replace(ensured.canonical, embedding=tuple(embedding)))
 
     @staticmethod
     def _ensure_create_new(resolution) -> Any:
