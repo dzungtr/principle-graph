@@ -278,6 +278,102 @@ and returns `None`, the semantic resolution layer is skipped, and the alias and
 structural layers still run. Entities ingested without embeddings can be
 re-embedded later once the service is back.
 
+## Serve over MCP (`pg serve`)
+
+`pg serve` runs an MCP server over Streamable HTTP, so agents can use the graph
+without calling the CLI. Start Neo4j and apply the schema first (see
+[Start Neo4j](#start-neo4j)), export the environment variables below, then run it
+in the foreground from the folder whose `.pg/` you want to use:
+
+```sh
+pg serve                # http://127.0.0.1:8420/mcp
+pg serve --port 9000    # if 8420 is taken
+```
+
+Startup prints the URL and the absolute paths of the rejected log and the working
+relation registry. Stop it with Ctrl-C. The server starts even when Neo4j, Ollama
+or the model gateway is down.
+
+Register it with Claude Code while the server is running (change the port here if
+you changed it above):
+
+```sh
+claude mcp add --transport http principle-graph http://127.0.0.1:8420/mcp
+```
+
+### Tools
+
+| Tool | Parameters (defaults) | What it does |
+| --- | --- | --- |
+| `search_entities` | `term`, `top_k` (5, max 100) | Find entities by meaning |
+| `search_events` | `term`, `top_k` (5, max 100) | Search claim evidence by meaning |
+| `get_entity` | `element_id`, `view` (`entities`, `states` or `events`; default `entities`) | One entity's links, state rows or ledger events |
+| `get_provenance` | `source_id`, `offset` (0), `limit` (50, max 100) | Everything one source claimed |
+| `ingest` | `content`, `source_id`, `repeat_mode` (`keep-first` or `refresh`; default `keep-first`) | **Writes:** extract claims and commit them |
+| `fact_check` | `source_id` or `domain` (exactly one), `offset` (0), `limit` (20, max 20) | **Writes:** check claims against web search and append Verdicts |
+
+`get_provenance` and `fact_check` are paged: call again with `offset=next_offset`
+until `next_offset` is null. Admin commands such as `init` and `reset` are only in
+the CLI.
+
+### `ingest` commits immediately
+
+There is no review step and **no undo**: the only way back is `pg reset`, which
+deletes the whole graph.
+
+- `content` is the full Markdown or plain text, not a file path. PDFs go through
+  `pg ingest`.
+- Use one stable `source_id` per document, without `:`. The same text under two
+  ids counts as independent support and inflates confidence.
+- The novelty filter is always on.
+- `PG_REPEAT_MODE` does not apply; only the `repeat_mode` parameter does.
+- One server runs one ingest at a time, so a call may wait. A `pg ingest` run in a
+  terminal is not part of that queue.
+- Cancelling before the commit stage writes nothing to the graph. Rejected-log
+  lines and staged verbs written before the cancel remain.
+- The returned lists and `committed_*` counts describe the proposed delta, not a
+  diff of the graph.
+
+### Local use only
+
+The server binds `127.0.0.1` and has **no authentication**: any process on this
+machine can read the graph, write to it and spend model credit. There is no
+option to bind another address. Do not expose the port through a proxy or tunnel.
+
+### Working folder
+
+`.pg/` is relative to the folder the server was started in:
+
+- `.pg/rejected.jsonl`: rejected candidates (`PG_REJECTED_LOG_PATH` overrides it).
+- `.pg/relation-registry.yaml`: verbs staged by ingestion.
+
+Starting the server elsewhere uses a different staged-verb registry, so use the
+same folder as your `pg ingest` runs.
+
+### Server environment
+
+The server reads variables from its own process environment. It does not load
+`.env`, and variables set in the MCP client do not reach it. Restart the server
+after changing one.
+
+```sh
+set -a; . ./.env; set +a
+export OPENROUTER_API_KEY=...   # not in .env.example
+pg serve
+```
+
+| Variables | Needed for |
+| --- | --- |
+| `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD`, `NEO4J_DATABASE` | Every tool |
+| `OLLAMA_BASE_URL`, `OLLAMA_MODEL` | The search tools and `ingest` |
+| `OPENROUTER_API_KEY` | `ingest`, which fails without it |
+| `MODEL_GATEWAY_URL`, `LLM_MODEL` / `MODEL_GATEWAY_MODEL`, `MODEL_GATEWAY_API_KEY` | `ingest` and `fact_check` |
+
+`fact_check` also needs internet access (it searches DuckDuckGo). The optional
+tuning variables in [Environment](#environment) apply too, except
+`PG_REPEAT_MODE`. An invalid `PG_LLM_*`, `PG_REASONING_EFFORT`, `PG_*_MAX_TOKENS`
+or `PG_*_BATCH_SIZE` value stops the server at startup with exit code 2.
+
 ## Tests
 
 Run the full suite from the repository root:
