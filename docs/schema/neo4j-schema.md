@@ -15,7 +15,7 @@ runnable DDL ships as package data at
 | `type` | string | yes | Domain/entity type, canonicalized against `entity-registry.yaml` before matching and at the entity write boundary (issue #99); unknown types pass through flagged. Not a Neo4j enum. |
 | `embedding` | list<float> | no | Local Ollama `bge-m3` embedding, 1024 dimensions (ADR-0001). |
 | `aliases` | list<string> | no | Merged surface forms accumulated on the canonical entity (issue #99); appended by resolution when a variant merges, never removed. |
-| `state` | map<string, map> | no | Denormalized current-state map (issue #98): keyed by canonical state key, each entry carrying `value`, `unit`, `as_of`, `confidence`, `source_ref`. Recomputed from the entity's full `:StateEvent` row set on every state write (latest `as_of` wins, then confidence); the ledger rows are the source of truth. Read by fan-out `states_for`.
+| `state` | map<string, map> | no | Denormalized current-state map (issue #98): keyed by canonical state key, each entry carrying `value`, `unit`, `as_of`, `confidence`, `source_ref`. Recomputed from the entity's full `:StateEvent` row set on every state write (latest `as_of` instant wins, then confidence); the ledger rows are the source of truth. Read by fan-out `states_for`.
 | `created_at` | datetime | yes | First persistence time. |
 | `updated_at` | datetime | yes | Last mutation time. |
 
@@ -62,7 +62,7 @@ so alias-typed state candidates never fragment the entity.
 | `entity_type` | string | yes | Registry-canonical entity type of the owning entity. |
 | `value` | string | yes | Asserted value, normalized to string (numeric or qualitative). |
 | `unit` | string | no | Unit for numeric values (`percent`, …). |
-| `as_of` | string | yes | Point-in-time the assertion holds. Current-state resolution orders on this, then confidence. |
+| `as_of` | string | yes | Point-in-time the assertion holds: ISO 8601 UTC, `YYYY-MM-DDTHH:MM:SSZ`. Current-state resolution orders on the instant, then confidence. Older rows may hold other text (not migrated): `YYYY`/`YYYY-MM` order from the period start, free text ranks below every dated row. |
 | `confidence` | float | yes | Extraction confidence in `[0.0, 1.0]`. |
 | `evidence` | string | yes | Supporting snippet. |
 | `evidence_embedding` | list<float> | no | Local Ollama `bge-m3` embedding of `evidence`, 1024 dimensions (ADR-0001); indexed by `state_evidence_embedding`. |

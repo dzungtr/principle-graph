@@ -197,7 +197,7 @@ def _step(choice, payload=None):
 def test_to_state_executor_produces_state_candidate():
     result = dispatch(_candidate(), "numeric_endpoint", CHUNK, _step(
         "to_state", {"entity": "US Treasury", "state_key": "short_term_borrowing",
-                     "value": "$1 trillion", "unit": "usd", "as_of": "2026-09"}))
+                     "value": "$1 trillion", "unit": "usd", "as_of": "2026-09-01"}))
     assert result.step == "to_state" and not result.triples
     state = result.states[0]
     assert state["entity"] == "US Treasury"
@@ -205,6 +205,26 @@ def test_to_state_executor_produces_state_candidate():
     assert state["value"] == "$1 trillion"
     assert state["evidence"] == "US Treasury is borrowing $1 trillion short-term"
     assert state["source_ref"] == "s.md:chunk-1"  # provenance from the original
+    assert state["as_of"] == "2026-09-01T00:00:00Z"
+
+
+def test_to_state_with_prose_as_of_is_invalid_payload():
+    result = dispatch(_candidate(), "numeric_endpoint", CHUNK, _step(
+        "to_state", {"entity": "US Treasury", "state_key": "debt",
+                     "value": "$1T", "as_of": "Autumn 2026"}))
+    assert result.verdict == "invalid_payload"
+    assert "as_of must be an ISO 8601 datetime" in result.reason
+
+
+@pytest.mark.parametrize("guard_class, step", [
+    ("numeric_endpoint", "to_state"), ("self_loop", "reflexive_state")])
+def test_state_steps_ask_for_an_iso_as_of(guard_class, step):
+    transport = _FakeTransport(responses=[json.dumps(
+        {"answers": {"repair": {"type": "choice", "choice": "drop_noise"}}}).encode()])
+    JevDispatchClient(api_key="k", transport=transport).decide(
+        _candidate(), guard_class, CHUNK)
+    criteria = json.loads(transport.requests[0][2])["questions"]["repair"]["criteria"]
+    assert "ISO 8601" in criteria[step]
 
 
 def test_reflexive_state_executor_produces_state_candidate():
@@ -213,7 +233,7 @@ def test_reflexive_state_executor_produces_state_candidate():
                       "self_loop", CHUNK,
                       _step("reflexive_state", {"entity": "Bank of Japan",
                                                 "state_key": "funding", "value": "self-funded",
-                                                "unit": "", "as_of": "2026-09"}))
+                                                "unit": "", "as_of": "2026-09-01"}))
     assert result.states[0]["entity"] == "Bank of Japan"
 
 
@@ -361,7 +381,7 @@ def test_to_state_payload_missing_fields_is_invalid_payload():
 def test_state_payload_failing_validation_is_invalid_payload():
     result = dispatch(_candidate(), "numeric_endpoint", CHUNK,
                       _step("to_state", {"entity": "", "state_key": "debt",
-                                         "value": "$1T", "as_of": "2026"}))
+                                         "value": "$1T", "as_of": "2026-01-01"}))
     assert result.verdict == "invalid_payload"
 
 
@@ -451,7 +471,7 @@ def test_happy_path_bypasses_dispatch_with_zero_calls(tmp_path):
 def test_repaired_to_state_lands_via_state_path(tmp_path):
     dispatcher = _FakeDispatcher([DispatchStep(
         "to_state", {"entity": "US Treasury", "state_key": "short_term_borrowing",
-                     "value": "$1 trillion", "unit": "usd", "as_of": "2026-09"})])
+                     "value": "$1 trillion", "unit": "usd", "as_of": "2026-09-01"})])
     writer = _orchestrator([_candidate()], dispatcher=dispatcher)[1]
     orch, _ = _orchestrator([_candidate()], dispatcher=dispatcher, writer=writer)
     result = orch.run(_source(tmp_path))
@@ -518,7 +538,7 @@ def test_stats_render_includes_dispatch_aggregates(tmp_path):
     dispatcher = _FakeDispatcher([
         DispatchStep("to_state", {"entity": "US Treasury",
                                   "state_key": "borrowing", "value": "$1T",
-                                  "unit": "", "as_of": "2026"}),
+                                  "unit": "", "as_of": "2026-01-01"}),
         DispatchStep("drop_noise", {}),
     ])
     orch, _ = _orchestrator([_candidate(),

@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol, Sequence
 
 from .extraction_contract import (
+    AS_OF_DESCRIPTION,
     LABEL_PATTERN,
     Chunk,
     ContractError,
@@ -50,7 +51,7 @@ PROPOSE_STATE_TOOL: dict[str, Any] = {
             "state_key": _LABEL_SCHEMA,
             "value": {"type": ["string", "number"]},
             "unit": {"type": "string"},
-            "as_of": {"type": "string"},
+            "as_of": {"type": "string", "format": "date-time", "description": AS_OF_DESCRIPTION},
             "confidence": {"type": "number", "minimum": 0, "maximum": 1},
             "evidence": {"type": "string"},
             "scope_conditions": {"type": "string"},
@@ -94,6 +95,10 @@ Use propose_state for numeric or qualitative measurements of an entity (approval
 ratings, rates, volumes, levels such as "elevated"): quantities and measurements
 route to propose_state, the entity carries the state, and the measurement never
 becomes its own node or endpoint. Use the chunk's source_ref verbatim.
+A state's as_of is an ISO 8601 datetime in UTC (2026-09-01T00:00:00Z), never prose such
+as "May" or "Autumn 2026". Judge the best value from the chunk, its section_path and
+source_ref, and use the first instant of a period; if they give no basis for even a
+year, omit the measurement.
 There is no cap on how many candidates you may propose for a chunk; propose every
 grounded candidate. Confidence is for this extraction event only; ambiguity lowers it.
 Include domain only when the chunk itself grounds the claim in a topic area —

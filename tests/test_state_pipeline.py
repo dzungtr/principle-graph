@@ -89,6 +89,30 @@ def test_validate_state_normalizes_numeric_values_to_strings():
     assert validate_state(_state_input(value=42))["value"] == "42"
 
 
+@pytest.mark.parametrize("raw, canonical", [
+    ("2026-09-01T00:00:00Z", "2026-09-01T00:00:00Z"),
+    ("2026-09-01", "2026-09-01T00:00:00Z"),
+    (" 2026-09-01t12:30z ", "2026-09-01T12:30:00Z"),
+    ("2026-09-01 12:30:45.678", "2026-09-01T12:30:45Z"),
+    ("2026-09-01T02:00:00+07:00", "2026-08-31T19:00:00Z"),
+    ("2026-09-01T02:00:00-0530", "2026-09-01T07:30:00Z"),
+])
+def test_validate_state_canonicalizes_as_of(raw, canonical):
+    assert validate_state(_state_input(as_of=raw))["as_of"] == canonical
+
+
+@pytest.mark.parametrize("raw", [
+    "Autumn 2026", "May (year unspecified in chunk)", "2026", "2026-09",
+    "2026-13-01", "2026-02-30", "2026-09-01T25:00:00Z", "0001-01-01T00:00:00+01:00",
+    "", 2026, None,
+])
+def test_validate_state_rejects_non_iso_as_of_and_keeps_it_as_sent(raw):
+    payload = _state_input(as_of=raw)
+    with pytest.raises(ContractError, match="as_of"):
+        validate_state(payload)
+    assert payload["as_of"] == raw
+
+
 # --- extraction tool ---------------------------------------------------------
 
 def test_propose_state_tool_schema_carries_state_fields():
@@ -96,6 +120,9 @@ def test_propose_state_tool_schema_carries_state_fields():
     assert {"entity", "entity_type", "state_key", "value", "unit", "as_of",
             "confidence", "evidence", "scope_conditions", "source_ref"} \
         <= set(properties)
+    assert properties["as_of"]["type"] == "string"
+    assert properties["as_of"]["format"] == "date-time"
+    assert "ISO 8601" in properties["as_of"]["description"]
 
 
 def test_extractor_collects_valid_state_candidates():

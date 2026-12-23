@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 
 LABEL_PATTERN = r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$"
@@ -16,6 +17,42 @@ _REQUIRED = (
 
 class ContractError(ValueError):
     """A candidate extraction does not satisfy the tool contract."""
+
+
+# How every model-facing surface asks for ``as_of``.
+AS_OF_DESCRIPTION = (
+    "When the measurement held, as an ISO 8601 datetime in UTC, e.g. "
+    "2026-09-01T00:00:00Z. Choose the best value the source supports; for a "
+    "period (month, quarter, season, year) give its first instant."
+)
+# A full calendar date, optionally with a time and offset. Month-only and
+# year-only spellings are excluded here: the model picks the day, not the code.
+_ISO_DATETIME = re.compile(
+    r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}(?::?\d{2})?)?)?")
+
+
+def parse_as_of(value: Any) -> datetime | None:
+    """The UTC instant an ISO 8601 date or datetime names, else ``None``.
+
+    A date alone means midnight, and a time without an offset is read as UTC.
+    """
+    if not isinstance(value, str):
+        return None
+    text = value.strip().upper()
+    if not _ISO_DATETIME.fullmatch(text):
+        return None
+    try:
+        parsed = datetime.fromisoformat(text)
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+
+
+def format_as_of(instant: datetime) -> str:
+    """Canonical stored spelling: ``YYYY-MM-DDTHH:MM:SSZ`` (whole seconds)."""
+    return instant.replace(microsecond=0, tzinfo=None).isoformat() + "Z"
 
 
 def normalize_label(value: str) -> str:
@@ -92,11 +129,12 @@ def validate_state(candidate: dict[str, Any]) -> dict[str, Any]:
     chunk's exact ``source_ref``. ``value`` may be numeric or qualitative
     (``elevated``) — both normalize to a string; ``state_key`` canonicalization
     against the state registry happens at the write boundary, not here.
+    ``as_of`` is rewritten to its canonical UTC form.
     """
     missing = [key for key in _REQUIRED_STATE if key not in candidate]
     if missing:
         raise ContractError(f"missing fields: {', '.join(missing)}")
-    for key in ("entity", "evidence", "source_ref", "as_of"):
+    for key in ("entity", "evidence", "source_ref"):
         if not isinstance(candidate[key], str) or not candidate[key].strip():
             raise ContractError(f"{key} must be a non-empty string")
     normalized: dict[str, Any] = {"scope_conditions": _scope(candidate)}
@@ -112,6 +150,10 @@ def validate_state(candidate: dict[str, Any]) -> dict[str, Any]:
     normalized["value"] = str(value).strip()
     if not isinstance(candidate["unit"], str):
         raise ContractError("unit must be a string (empty for qualitative values)")
+    instant = parse_as_of(candidate["as_of"])
+    if instant is None:
+        raise ContractError("as_of must be an ISO 8601 datetime")
+    normalized["as_of"] = format_as_of(instant)
     candidate.update(normalized)
     return candidate
 

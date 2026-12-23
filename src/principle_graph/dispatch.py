@@ -28,7 +28,13 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
-from .extraction_contract import Chunk, ContractError, validate_state, validate_triple
+from .extraction_contract import (
+    AS_OF_DESCRIPTION,
+    Chunk,
+    ContractError,
+    validate_state,
+    validate_triple,
+)
 
 
 class DispatchError(RuntimeError):
@@ -167,7 +173,8 @@ REQUIRED_PAYLOAD: dict[str, tuple[str, ...]] = {
 }
 
 STEP_INSTRUCTIONS: dict[str, str] = {
-    "to_state": "Route the measurement onto an entity as state (entity, state_key, value, unit, as_of).",
+    "to_state": ("Route the measurement onto an entity as state (entity, state_key, value, unit, as_of). "
+                 f"as_of: {AS_OF_DESCRIPTION}"),
     "to_scope": "Keep the relation but move the qualitative value into scope text (scope).",
     "decompose": "Split the proposition into separate atomic triples (triples[]).",
     "decompose_per_member": "One triple per enumerated member (triples[]).",
@@ -177,7 +184,8 @@ STEP_INSTRUCTIONS: dict[str, str] = {
     "to_source": "Deictic/meta content routes to the source layer (note).",
     "normalize_name": "Bare canonical name plus qualifier (name, qualifier).",
     "missing_endpoint": "Supply the missing self-loop endpoint (endpoint, endpoint_type).",
-    "reflexive_state": "The subject holds a state about itself (entity, state_key, value, unit, as_of).",
+    "reflexive_state": ("The subject holds a state about itself (entity, state_key, value, unit, as_of). "
+                        f"as_of: {AS_OF_DESCRIPTION}"),
     "pass_flagged": "Pass the candidate through flagged for Mode-2 review.",
     "drop_noise": "Not knowledge; drop to the rejected log.",
 }
