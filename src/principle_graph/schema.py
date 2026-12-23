@@ -19,12 +19,10 @@ class PreflightError(RuntimeError):
 
 def schema_statements() -> list[str]:
     """The packaged schema split into statements, comments removed."""
-    statements = []
-    for raw in _SCHEMA.read_text().split(";"):
-        statement = "\n".join(line for line in raw.splitlines() if not line.lstrip().startswith("//")).strip()
-        if statement:
-            statements.append(statement)
-    return statements
+    # Comments go first: a ";" inside one must not split a statement.
+    ddl = "\n".join(line for line in _SCHEMA.read_text().splitlines()
+                    if not line.lstrip().startswith("//"))
+    return [statement.strip() for statement in ddl.split(";") if statement.strip()]
 
 
 def apply_schema(driver: Any, database: str, statements: list[str] | None = None) -> None:
