@@ -79,6 +79,10 @@ class EventHit(BaseModel):
     score: float
     subject: Neighbor | None
     object: Neighbor | None
+    state_key: str | None = None
+    value: str | int | float | bool | None = None
+    unit: str | None = None
+    as_of: str | None = None
 
 
 class EntityLink(BaseModel):
@@ -232,7 +236,12 @@ def build_server(services: Services) -> MCPServer:
 
     @server.tool(annotations=read_only)
     def search_events(term: str, top_k: TopK = 5) -> EventSearch:
-        """Search claim evidence by meaning, best first, with the entities each claim connects."""
+        """Search claim evidence by meaning, best first.
+
+        A relationship hit connects ``subject`` to ``object``. A StateEvent hit is
+        a figure or fact about one entity (``subject``; ``object`` is null) and
+        carries ``state_key``, ``value``, ``unit`` and ``as_of``.
+        """
         with _read_errors():
             return EventSearch(query=term,
                                results=services.queries.search_events(term, top_k))

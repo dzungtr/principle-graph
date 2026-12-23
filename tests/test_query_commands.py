@@ -80,7 +80,8 @@ EVENT_ROWS = [
      "subject_id": "4:abc:1", "subject_name": "US", "subject_type": "country",
      "subject_edge": "HAS_STATE_EVENT",
      "object_id": None, "object_name": None, "object_type": None,
-     "object_edge": None},
+     "object_edge": None,
+     "state_key": "gdp_growth", "value": "2", "unit": "%", "as_of": "2026-01"},
 ]
 
 LINK_ROWS = [
@@ -182,13 +183,69 @@ def test_query_event_json_carries_subject_and_object(monkeypatch):
     assert results[0]["object"]["element_id"] == "4:abc:2"
 
 
-def test_query_event_only_uses_extraction_evidence_index(monkeypatch):
-    driver = _FakeDriver({"extraction_evidence_embedding": [EVENT_ROWS[0]],
-                 "state_evidence_embedding": [EVENT_ROWS[1]]})
-    _run(["query", "event", "rates", "--format", "json"], driver,
-         monkeypatch=monkeypatch)
-    indexes = {params.get("index") for _, params in driver._session.run_cyphers}
-    assert indexes == {"extraction_evidence_embedding"}
+def _both_indexes(events, states):
+    return _FakeDriver({"extraction_evidence_embedding": events,
+                        "state_evidence_embedding": states})
+
+
+def _event_json(driver, monkeypatch, *extra):
+    code, out, _ = _run(["query", "event", "gdp", "--format", "json", *extra],
+                        driver, monkeypatch=monkeypatch)
+    assert code == 0
+    return json.loads(out)["results"]
+
+
+def _hits(row, prefix, scores):
+    return [dict(row, element_id=f"{prefix}{n}", score=score)
+            for n, score in enumerate(scores)]
+
+
+def test_query_event_state_hit_carries_entity_and_state(monkeypatch):
+    [hit] = _event_json(_both_indexes([], [EVENT_ROWS[1]]), monkeypatch)
+    assert hit["label"] == "StateEvent"
+    assert hit["subject"]["element_id"] == "4:abc:1"
+    assert hit["object"] is None
+    assert (hit["state_key"], hit["value"], hit["unit"], hit["as_of"]) == (
+        "gdp_growth", "2", "%", "2026-01")
+
+
+def test_query_event_extraction_hit_has_no_state_fields(monkeypatch):
+    [hit] = _event_json(_both_indexes([EVENT_ROWS[0]], []), monkeypatch)
+    assert not {"state_key", "value", "unit", "as_of"} & hit.keys()
+
+
+def test_query_event_markdown_shows_state_and_entity(monkeypatch):
+    code, out, _ = _run(["query", "event", "gdp"],
+                        _both_indexes([], [EVENT_ROWS[1]]), monkeypatch=monkeypatch)
+    assert code == 0
+    assert "state: gdp_growth=2 % as_of=2026-01" in out
+    assert "entity: 4:abc:1  US (country)" in out
+
+
+def test_query_event_merges_both_kinds_by_score(monkeypatch):
+    driver = _both_indexes(_hits(EVENT_ROWS[0], "e", [0.9, 0.7]),
+                           _hits(EVENT_ROWS[1], "s", [0.8, 0.65]))
+    results = _event_json(driver, monkeypatch)
+    assert [r["element_id"] for r in results] == ["e0", "s0", "e1", "s1"]
+
+
+@pytest.mark.parametrize("strong", ["e", "s"])
+def test_query_event_neither_kind_crowds_out_the_other(monkeypatch, strong):
+    high, low = [0.9, 0.89, 0.88, 0.87, 0.86], [0.7, 0.69, 0.68]
+    driver = _both_indexes(
+        _hits(EVENT_ROWS[0], "e", high if strong == "e" else low),
+        _hits(EVENT_ROWS[1], "s", high if strong == "s" else low))
+    results = _event_json(driver, monkeypatch, "--top-k", "5")
+    weak = "s" if strong == "e" else "e"
+    assert [r["element_id"] for r in results] == [
+        f"{strong}0", f"{strong}1", f"{strong}2", f"{weak}0", f"{weak}1"]
+
+
+def test_query_event_below_threshold_kind_gets_no_reserved_slot(monkeypatch):
+    driver = _both_indexes(_hits(EVENT_ROWS[0], "e", [0.9, 0.8, 0.7]),
+                           _hits(EVENT_ROWS[1], "s", [0.3]))
+    results = _event_json(driver, monkeypatch, "--top-k", "3")
+    assert [r["element_id"] for r in results] == ["e0", "e1", "e2"]
 
 
 def test_query_event_sorted_by_score(monkeypatch):
