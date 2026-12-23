@@ -10,6 +10,7 @@ import socket
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Annotated, Any, Literal, TypeVar
 
 import anyio
@@ -22,6 +23,7 @@ from pydantic import BaseModel, Field
 
 from . import runtime
 from .config import Settings
+from .factcheck import VerdictLLM, WebSearch, check_scope
 from .ledger import canonical_source_id
 from .neo4j import Neo4jLedger
 from .paging import page
@@ -32,11 +34,21 @@ PATH = "/mcp"
 
 
 @dataclass(frozen=True)
+class FactChecker:
+    """The seams ``fact_check`` needs beyond the ledger."""
+
+    searcher: WebSearch
+    llm: VerdictLLM
+    model: str
+
+
+@dataclass(frozen=True)
 class Services:
     """The long-lived backends the tools share."""
 
     queries: GraphQueries
     ledger: Neo4jLedger
+    fact_checker: FactChecker | None = None
 
 
 class EntityHit(BaseModel):
@@ -134,6 +146,23 @@ class Provenance(BaseModel):
     next_offset: int | None
 
 
+class Verdict(BaseModel):
+    subject: str
+    relation: str
+    object: str
+    source_ref: str
+    verdict: str
+    confidence: float
+    evidence_urls: list[str]
+    reasoning: str
+
+
+class FactCheckOutcome(BaseModel):
+    verdicts: list[Verdict]
+    total: int
+    next_offset: int | None
+
+
 TopK = Annotated[int, Field(ge=1, le=100)]
 
 
@@ -192,6 +221,39 @@ def build_server(services: Services) -> MCPServer:
                       for row in paged["results"]]
             return Provenance(source_id=source_id, results=claims, total=paged["total"],
                               next_offset=paged["next_offset"])
+
+    @server.tool()
+    async def fact_check(ctx: Context,
+                         source_id: str | None = None,
+                         domain: str | None = None,
+                         offset: Annotated[int, Field(ge=0)] = 0,
+                         limit: Annotated[int, Field(ge=1, le=20)] = 20) -> FactCheckOutcome:
+        """Check claims against web search and append one Verdict per claim.
+
+        Give exactly one of source_id or domain. Each call checks one page: call
+        again with offset=next_offset until next_offset is null. An unknown
+        source_id or domain returns an empty page. A failed or cancelled call
+        appends nothing; checking a claim again appends another Verdict.
+        """
+        checker = services.fact_checker
+        if checker is None:
+            raise ToolError("fact_check is not configured on this server")
+
+        def work(on_progress: OnProgress):
+            return check_scope(
+                services.ledger, searcher=checker.searcher, llm=checker.llm,
+                model=checker.model, now=lambda: datetime.now(timezone.utc).isoformat(),
+                domain=domain, source_id=source_id, offset=offset, limit=limit,
+                on_progress=on_progress)
+
+        try:
+            run = await run_long(ctx, work)
+        except Exception as error:
+            raise ToolError(f"Fact-check failed: {error}") from error
+        return FactCheckOutcome(
+            verdicts=[Verdict.model_validate(receipt, from_attributes=True)
+                      for receipt in run.receipts],
+            total=run.total, next_offset=run.next_offset)
 
     return server
 
@@ -281,8 +343,10 @@ def run(settings: Settings, listener: socket.socket) -> None:
     """Serve on ``listener`` until interrupted."""
     driver = runtime.connect(settings)
     try:
-        services = Services(*runtime.build_reads(
-            settings, driver, runtime.build_embedder(settings)))
+        _, searcher, llm = runtime.build_fact_check(settings, driver)
+        services = Services(
+            *runtime.build_reads(settings, driver, runtime.build_embedder(settings)),
+            fact_checker=FactChecker(searcher, llm, settings.llm_model))
         http_server(build_server(services), listener).run(sockets=[listener])
     finally:
         driver.close()

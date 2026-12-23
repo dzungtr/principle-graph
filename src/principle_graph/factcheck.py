@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Callable, Protocol, Sequence
 
 from .ledger import LedgerRow, canonical_source_id
+from .paging import page
 
 VERDICTS = ("support", "refute", "unclear")
 
@@ -74,6 +75,7 @@ def fact_check_rows(
     model: str,
     search_provider: str,
     now: Callable[[], str],
+    on_progress: Callable[[str, int, int], None] | None = None,
 ) -> list[VerdictReceipt]:
     """Run the search-grounded verdict pipeline over each fetched row.
 
@@ -82,7 +84,9 @@ def fact_check_rows(
     raises ``ValueError`` — malformed verdicts are never written.
     """
     receipts: list[VerdictReceipt] = []
-    for row in rows:
+    for done, row in enumerate(rows):
+        if on_progress is not None:
+            on_progress("check", done, len(rows))
         claim = _claim_text(row)
         results = list(searcher.search(claim))
         evidence = "\n".join(
@@ -124,7 +128,9 @@ class FactCheckRun:
     rows: Sequence[LedgerRow]
     receipts: Sequence[VerdictReceipt]
     report: dict[str, int]  # {"verdicts_created": n, "rows_not_found": n}
-    walked: list[dict] | None  # None for a domain run
+    walked: list[dict] | None  # None for a domain run or a paged run
+    total: int  # claims in scope, of which ``rows`` may be one page
+    next_offset: int | None
 
 
 def check_scope(
@@ -137,11 +143,17 @@ def check_scope(
     domain: str | None = None,
     source_id: str | None = None,
     search_provider: str = "duckduckgo",
+    offset: int = 0,
+    limit: int | None = None,
+    on_progress: Callable[[str, int, int], None] | None = None,
 ) -> FactCheckRun:
-    """Fact-check every row of one domain or one source and append the Verdicts.
+    """Fact-check the rows of one domain or one source and append the Verdicts.
 
-    Raises ``ValueError`` before touching the store unless exactly one of
-    ``domain`` / ``source_id`` is given.
+    With ``limit=None`` every row is checked, in the store's order, and
+    ``offset`` is ignored; otherwise only one ``paging.page`` of them.
+    ``on_progress(stage, done, total)`` fires before each claim and once before
+    the save; if it raises, nothing is appended. Raises ``ValueError`` before
+    touching the store unless exactly one of ``domain`` / ``source_id`` is given.
     """
     if (domain is None) == (source_id is None):
         raise ValueError("provide exactly one of domain or source_id")
@@ -150,13 +162,23 @@ def check_scope(
         rows = store.provenance_for_source(source_id)
     else:
         rows = store.rows_for_domain(domain)
+    total, next_offset = len(rows), None
+    if limit is not None:
+        paged = page(rows, offset, limit)
+        rows, next_offset = paged["results"], paged["next_offset"]
     receipts = fact_check_rows(
         rows, searcher=searcher, llm=llm, model=model,
-        search_provider=search_provider, now=now,
+        search_provider=search_provider, now=now, on_progress=on_progress,
     )
+    if on_progress is not None:
+        on_progress("save", len(rows), len(rows))
     report = store.save_verdicts(receipts)
-    walked = store.verdicts_for_source(source_id) if source_id is not None else None
-    return FactCheckRun(domain, source_id, rows, receipts, report, walked)
+    # A paged caller never reads the walk, and a failed read after the save
+    # would invite a retry that appends the page's Verdicts again.
+    walked = (store.verdicts_for_source(source_id)
+              if source_id is not None and limit is None else None)
+    return FactCheckRun(domain, source_id, rows, receipts, report, walked,
+                        total, next_offset)
 
 
 def fact_check_candidates(
