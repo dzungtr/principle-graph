@@ -214,7 +214,7 @@ variables (all optional; defaults shown):
 | `LLM_MODEL` / `MODEL_GATEWAY_MODEL` | `z-ai/glm-5.3-flash` | Extraction model id |
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | Local bge-m3 embeddings service |
 | `OLLAMA_MODEL` | `bge-m3` | Embedding model id |
-| `PG_REJECTED_LOG_PATH` | `.pg/rejected.jsonl` | Where rejected review records are appended |
+| `PG_REJECTED_LOG_PATH` | `.pg/rejected.jsonl` | Where review, dispatch and contract rejections are appended |
 | `PG_REPEAT_MODE` | `keep-first` | Repeat-extraction behavior (`keep-first` or `refresh`); overridden by `--repeat-mode` |
 
 ### Pre-flight and exit codes
@@ -227,7 +227,15 @@ remediation command on stderr and exit non-zero:
 - **2** — source path missing, or an invalid `--repeat-mode` / `PG_REPEAT_MODE` value
 - **3** — orchestrator error during the run
 - **4** — Mode-2 review rejected the delta (nothing committed, JSONL log appended)
+- **5** — candidates were extracted but the extraction contract rejected every one
+  (nothing committed, JSONL log appended)
 - **0** — approved and committed
+
+Folder ingest processes every file and exits with the first failing file's code.
+
+Candidates that fail the [extraction contract](docs/extraction-contract.md) are
+counted by reason in the end-of-run transcript (`contract rejections:`) and appended to
+`PG_REJECTED_LOG_PATH`, one JSON line each, marked `"stage": "contract"`.
 
 Gateway and Ollama are intentionally NOT pre-flighted; their errors surface on
 the first real call.
