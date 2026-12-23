@@ -180,7 +180,7 @@ class Neo4jLedger:
         "RETURN v.id AS id"
     )
     _VERDICTS_FOR_SOURCE_QUERY = (
-        "MATCH (src:Source {id: $source_id})-[:FROM_SOURCE]->"
+        "MATCH (src:Source {id: $source_id})<-[:FROM_SOURCE]-"
         "(e:ExtractionEvent)<-[:REPORTED]-(s:Entity), "
         "(e)-[:ABOUT]->(o:Entity), (v:Verdict)-[:CHECKS]->(e) "
         "RETURN s.name AS subject, e.relation AS relation, o.name AS object, "
