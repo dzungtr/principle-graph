@@ -38,6 +38,7 @@ python312Packages.buildPythonApplication rec {
     neo4j
     python312Packages.pymupdf
     python312Packages.pyyaml
+    python312Packages.mcp
   ];
   pythonImportsCheck = [ "principle_graph" ];
   meta = {
