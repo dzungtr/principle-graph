@@ -65,7 +65,7 @@ class _Embedder:
 def _server(driver, embedder=_Embedder()):
     return serve.build_server(serve.Services(
         queries=GraphQueries(driver, "neo4j", embedder, seed_similarity=0.6),
-        ledger=Neo4jLedger(driver)))
+        ledger=Neo4jLedger(driver), ingest=None))
 
 
 def _call(server, name, arguments):
@@ -104,7 +104,7 @@ def _ledger_record(n, source_ref="doc:1"):
             "scope_conditions": None, "domain": None}
 
 
-def test_lists_exactly_the_four_read_tools_marked_read_only():
+def test_lists_exactly_the_tools_with_the_reads_marked_read_only():
     async def run():
         async with Client(_server(_Driver())) as client:
             return (await client.list_tools()).tools
@@ -112,8 +112,8 @@ def test_lists_exactly_the_four_read_tools_marked_read_only():
     tools = anyio.run(run)
 
     assert sorted(tool.name for tool in tools) == [
-        "get_entity", "get_provenance", "search_entities", "search_events"]
-    assert all(tool.annotations.read_only_hint for tool in tools)
+        "get_entity", "get_provenance", "ingest", "search_entities", "search_events"]
+    assert all(tool.annotations.read_only_hint for tool in tools if tool.name != "ingest")
     assert all(tool.output_schema for tool in tools)
 
 
