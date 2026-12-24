@@ -1,5 +1,7 @@
 """The version handling in ``scripts/release.py``."""
+import contextlib
 import importlib.util
+import types
 from pathlib import Path
 
 import pytest
@@ -52,3 +54,34 @@ def test_files_that_disagree_are_refused(release, tmp_path):
 
     with pytest.raises(SystemExit, match="disagree"):
         release.version_at()
+
+
+@pytest.fixture
+def downloaded(release, monkeypatch):
+    """``verify`` with the download and its file checks stubbed; lists the images it checks."""
+    checked = []
+    monkeypatch.setattr(release, "run", lambda *_command, **_options: None)
+    monkeypatch.setattr(release, "check_sums", lambda *_arguments: None)
+    monkeypatch.setattr(release.tarfile, "open", lambda *_arguments: contextlib.nullcontext(
+        types.SimpleNamespace(extractall=lambda *_a, **_k: None)))
+    monkeypatch.setattr(release, "verify_image", checked.append)
+    return checked
+
+
+@pytest.mark.parametrize(("version", "images"), [
+    ("0.1.1", []), ("0.2.0", []), ("0.2.1", ["0.2.1"]), ("0.10.0", ["0.10.0"])])
+def test_verify_expects_an_image_only_after_0_2_0(release, downloaded, version, images):
+    release.verify(version)
+
+    assert downloaded == images
+
+
+@pytest.mark.parametrize("architectures", [["amd64"], ["amd64", "arm64", "s390x"]])
+def test_an_image_with_the_wrong_platforms_is_refused(release, monkeypatch, architectures):
+    index = {"manifests": [{"platform": {"os": "linux", "architecture": name}}
+                           for name in architectures]}
+    monkeypatch.setattr(release, "published_image", lambda _version: index)
+    monkeypatch.setattr(release, "run", lambda *_command, **_options: None)
+
+    with pytest.raises(SystemExit, match="wrong platforms"):
+        release.verify_image("0.3.0")

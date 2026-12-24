@@ -20,6 +20,24 @@ python -m pip install -e .
 
 The package installs the `pg` command and its Neo4j and pypdfium2 dependencies.
 
+### Container image
+
+Releases after 0.2.0 also publish `ghcr.io/dzungtr/principle-graph` for `linux/amd64` and
+`linux/arm64`. Its entrypoint is `pg`, and it runs as user 1000 in `/data`:
+
+```sh
+docker run --rm --network host --env-file .env \
+  -v pg_data:/data ghcr.io/dzungtr/principle-graph:latest query entity "interest rates"
+```
+
+`localhost` in `.env` means the container itself unless you pass `--network host`. Without
+it, point `NEO4J_URI`, `MODEL_GATEWAY_URL` and `OLLAMA_BASE_URL` at addresses the container
+can reach.
+
+`pg serve` listens on `127.0.0.1` inside the container, so publishing its port with `-p`
+does not work. Use `--network host`, or call it from a container that shares its network,
+such as one in the same Kubernetes pod.
+
 ## Start Neo4j
 
 Create the local environment file used by Compose and the CLI:
