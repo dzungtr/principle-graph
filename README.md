@@ -50,6 +50,32 @@ pg check
 pg init
 ```
 
+## Agent skills
+
+The package ships two agent skills: `pg-query` (answer from the graph) and
+`pg-research` (research a topic starting from it). Install them with:
+
+```sh
+pg install-skills        # lists the files, then asks before writing
+pg install-skills --yes  # no prompt, for scripts
+```
+
+They are written to `~/.agents/skills/<name>/SKILL.md`. A copy that differs from
+the packaged one is marked before you confirm; `--yes` replaces it. Run the
+command again after upgrading. Without a terminal, nothing is written unless
+`--yes` is given.
+
+Claude Code reads `~/.claude/skills`, so link the skills there if you use it:
+
+```sh
+mkdir -p ~/.claude/skills
+ln -s ~/.agents/skills/pg-query ~/.agents/skills/pg-research ~/.claude/skills/
+```
+
+The skills run `pg` from any directory. `pg` does not load `.env`, so if your
+settings differ from the defaults in `.env.example`, export them in the agent's
+shell.
+
 ## Query
 
 The old fan-out `pg query <text>` command (ranked reasoning directions) has

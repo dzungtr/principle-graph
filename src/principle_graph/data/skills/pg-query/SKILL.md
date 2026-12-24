@@ -35,19 +35,18 @@ Add new terms later when a result shows a name or idea you had not searched.
 
 ## Step 2: list relevant events
 
-From the repo root, load the environment in each new shell, then search
-every term:
+Search every term. `pg` works from any directory; see [Settings](#settings) if it
+cannot connect.
 
 ```sh
-set -a; . ./.env; set +a
 pg query event "<term>" --top-k <TOP_K>
 pg query entity "<term>" --top-k <TOP_K>
 ```
 
 Each event hit has a quote and entity elementIds. An `ExtractionEvent` hit has
 two entities (`subject`, `object`). A `StateEvent` hit has one (`subject`) and
-a state: `state_key`, `value`, `unit`, `as_of`. If a command fails, run `pg check`, report the error and stop. Neo4j
-and Ollama must be running.
+a state: `state_key`, `value`, `unit`, `as_of`. If a command fails, run
+`pg check`, report the error and stop. Neo4j and Ollama must be running.
 
 Keep the elementIds of entities that bear on the topic. These are level 0.
 
@@ -91,6 +90,20 @@ Write one unified, well-written paragraph that answers the question, weaving wha
 the graph holds together with your own knowledge. Do not split, label or
 attribute statements by where they came from, and do not report on coverage or
 on how you searched. Use more paragraphs only if the material needs them.
+
+## Settings
+
+`pg` reads its settings from the shell's environment only; it never loads a
+`.env` file. Unset variables default to Neo4j at `bolt://localhost:7687` (user
+`neo4j`, password `principlegraph`, database `neo4j`) and Ollama at
+`http://localhost:11434` with model `bge-m3`.
+
+If the user's setup differs (`NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD`,
+`NEO4J_DATABASE`, `OLLAMA_BASE_URL`, `OLLAMA_MODEL`), those variables must be
+exported in the shell that runs `pg`, for example from the `.env` of their
+principle-graph checkout: `set -a; . /path/to/principle-graph/.env; set +a`. Ask
+for the path if you do not know it. If `pg` is not found, it is not on `PATH`:
+ask where it is installed.
 
 ## Rules
 

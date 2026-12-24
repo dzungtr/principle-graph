@@ -13,8 +13,9 @@ backfill command.
 
 ## Step 1: gather from the graph
 
-Follow steps 1 to 5 of [pg-query](../pg-query/SKILL.md), with the same
-`--top-k` and `--depth` arguments. Do not write its step 6 answer.
+Follow steps 1 to 5 of [pg-query](../pg-query/SKILL.md), installed beside this
+skill, with the same `--top-k` and `--depth` arguments, using its Settings
+section if `pg` fails. Do not write its step 6 answer.
 
 ## Step 2: set the directions
 
@@ -32,7 +33,8 @@ primary sources (official publications, data, specs, first-party APIs).
 ## Step 4: write
 
 Write one narrative with a thesis, saved to
-`docs/research/YYYY-MM-DD-<topic>.md`.
+`docs/research/YYYY-MM-DD-<topic>.md` under the current working directory, and
+tell the user the full path.
 
 - Weave graph material, research and judgement into continuous prose. Do not
   split or label them as fact and judgement, or as confirmed and unconfirmed.

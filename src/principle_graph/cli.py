@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from . import runtime, schema
+from . import runtime, schema, skills
 from .config import ConfigError, Settings
 from .extraction_contract import publication_date
 from .factcheck import check_scope, fact_check_notice
@@ -656,6 +656,53 @@ def fact_check_command(
     return 0
 
 
+def install_skills_command(yes: bool) -> int:
+    """Copy the packaged agent skills to ``~/.agents/skills`` after confirmation."""
+    try:
+        plan = skills.plan_install()
+        pending = [skill for skill in plan if skill.status != "unchanged"]
+        print(f"Skills for {skills.install_dir()}:")
+        notes = {
+            "new": "create",
+            "unchanged": "up to date",
+            "differs": "OVERWRITE: differs from this version (local edits or an older release)",
+        }
+        for skill in plan:
+            link = ""
+            if skill.target.resolve() != skill.target.parent.parent.resolve() / skill.name / "SKILL.md":
+                link = f" (symlink to {skill.target.resolve()})"
+            print(f"  {skill.target}{link} - {notes[skill.status]}")
+        if not pending:
+            print("Nothing to write.")
+            return 0
+        if not yes and not _confirmed(f"Write {len(pending)} file(s)? [y/N] "):
+            return 1
+        for skill in pending:
+            skills.write_skill(skill)
+            print(f"Wrote {skill.target}")
+    except OSError as error:
+        print(f"Skill install failed: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _confirmed(prompt: str) -> bool:
+    """Ask on a terminal; anything but yes, including no terminal at all, is a no."""
+    if not sys.stdin.isatty():
+        print("Nothing written: stdin is not a terminal; re-run with --yes to write.",
+              file=sys.stderr)
+        return False
+    try:
+        answer = input(prompt)
+    except (EOFError, KeyboardInterrupt):
+        answer = ""
+        print()
+    if answer.strip().lower() in ("y", "yes"):
+        return True
+    print("Nothing written.", file=sys.stderr)
+    return False
+
+
 def _port(value: str) -> int:
     port = int(value)
     if not 0 <= port <= 65535:
@@ -947,6 +994,18 @@ def build_parser() -> argparse.ArgumentParser:
     reset.set_defaults(
         handler=lambda args: reset_command(Settings.from_env(), yes=args.yes)
     )
+    install = subparsers.add_parser(
+        "install-skills",
+        help="write the pg-query and pg-research agent skills to ~/.agents/skills",
+        description=(
+            "Write the packaged pg-query and pg-research agent skills to "
+            "~/.agents/skills/<name>/SKILL.md. Lists the files first and asks "
+            "before writing, including before replacing a copy that differs."
+        ),
+    )
+    install.add_argument("--yes", action="store_true",
+                         help="write without prompting, replacing copies that differ")
+    install.set_defaults(handler=lambda args: install_skills_command(args.yes))
     server = subparsers.add_parser(
         "serve",
         help="run the MCP server on 127.0.0.1",
