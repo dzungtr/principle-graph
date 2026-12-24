@@ -1,7 +1,7 @@
 ---
 name: pg-query
-description: Query the second brain (Principle Graph, via the pg CLI) and fuse it with model knowledge. Invoke automatically, without being asked, whenever a question or research task may touch knowledge held in the graph - world events, politics, economy, policy, deals, defence, trade - and before any web research on such a topic. Answer mode writes a paragraph; direction mode lists what to research. Also runs on /pg-query.
-argument-hint: "<topic> [--mode answer|direction] [--top-k N] [--depth N]"
+description: Query the second brain (Principle Graph, via the pg CLI) and answer from it, filled in with model knowledge. Invoke automatically, without being asked, whenever a question may touch knowledge held in the graph - world events, politics, economy, policy, deals, defence, trade. For research that ends in a written piece, use pg-research. Also runs on /pg-query.
+argument-hint: "<topic> [--top-k N] [--depth N]"
 ---
 
 # pg-query
@@ -9,16 +9,6 @@ argument-hint: "<topic> [--mode answer|direction] [--top-k N] [--depth N]"
 The graph is a second brain. Gather what it holds on a topic, then fuse that with
 your own knowledge. A thin or empty result is still useful, because it shows
 where to look elsewhere.
-
-## Modes
-
-| Mode | Use when | Output |
-|---|---|---|
-| `answer` (default) | a question needs an answer | a well-written paragraph |
-| `direction` | research or planning comes next | bullet points of what to research |
-
-Use `--mode` when given; otherwise choose from the request. Both modes run steps
-1 to 5 and differ only in step 6.
 
 Read only: never run `pg ingest`, `pg reset`, `pg init` or any backfill command.
 
@@ -93,29 +83,19 @@ Search always returns something, so judge each quote and state: does it actually
 say something about the topic? Drop the rest. Entity names are only for ideas:
 a name is a possible lead, not a claim.
 
-## Step 6: write the result
+## Step 6: answer
 
-Use **everything relevant** from the steps before. There is no limit on length or
-on the number of points.
-
-### Answer mode
+Use **everything relevant** from the steps before. There is no limit on length.
 
 Write one unified, well-written paragraph that answers the question, weaving what
 the graph holds together with your own knowledge. Do not split, label or
 attribute statements by where they came from, and do not report on coverage or
-on how you searched. Use more paragraphs only if the material needs them. Where
-facts conflict, use the better supported one and word it as uncertain.
-
-### Direction mode
-
-Write bullet points of directions for research. Base each on a graph lead (a
-quote, state or entity) or on a gap, say which, and add what your own knowledge
-suggests looking for.
+on how you searched. Use more paragraphs only if the material needs them.
 
 ## Rules
 
-- In direction mode, never present your own knowledge as graph content. It is
-  unverified and may be out of date.
+- Trust the graph. Only trusted sources are ingested, so state what it holds as
+  fact, and follow it where your own knowledge differs.
 - Dates come from the extraction model and can be wrong. Check them against the
   quote.
 - Do not research further unless asked.
