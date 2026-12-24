@@ -30,6 +30,8 @@ PYINSTALLER = "pyinstaller==6.22.3"
 LINUX_IMAGE = "python:3.12-slim-bookworm"
 LINUX = {"linux-amd64": "linux/amd64", "linux-arm64": "linux/arm64"}
 MAC = "darwin-arm64"
+IMAGE = "ghcr.io/dzungtr/principle-graph"
+LAST_VERSION_WITHOUT_IMAGE = (0, 2, 0)
 VERSION_LINES = {
     "pyproject.toml": re.compile(r'(?m)^(version = ")([^"]+)(")$'),
     "nix/package.nix": re.compile(
@@ -56,6 +58,12 @@ pip install https://github.com/{repo}/releases/download/v{v}/principle_graph-{v}
 # or
 nix run github:{repo}/v{v} -- --help
 ```
+
+### Container (linux/amd64 and linux/arm64)
+```sh
+docker run --rm {image}:{v} --help
+```
+`pg serve` listens on loopback inside the container, so `-p` cannot reach it: use `--network host`, or call it from a container in the same pod.
 """
 
 
@@ -123,7 +131,7 @@ def bump(wanted: str) -> None:
 
 
 def smoke(binary: Path) -> None:
-    """Run the frozen ``pg`` away from the checkout, with no backend reachable."""
+    """Run ``pg`` away from the checkout, with no backend reachable."""
     with tempfile.TemporaryDirectory() as home:
         env = {"HOME": home, "PATH": os.defpath, "NEO4J_URI": "bolt://127.0.0.1:1"}
         run(binary, "--help", env=env, cwd=home, stdout=subprocess.DEVNULL)
@@ -187,6 +195,61 @@ def freeze_linux(name: str, wheel: Path, archive: Path) -> None:
         LINUX_IMAGE, "sh", "-c", shell)
 
 
+def image_tag(version: str, name: str) -> str:
+    return f"{IMAGE}:{version}-{name.removeprefix('linux-')}"
+
+
+def build_image(name: str, wheel: Path, version: str, commit: str) -> None:
+    """Build the image for one platform into the local Docker store, then smoke-test it."""
+    tag = image_tag(version, name)
+    labels = {"source": f"https://github.com/{REPO}", "version": version, "revision": commit,
+              "description": "Principle Graph: a local knowledge graph, as the pg command"}
+    # Without provenance each tag is one plain manifest, which publish joins into an index.
+    run("docker", "buildx", "build", "--quiet", "--load", "--pull", "--provenance=false",
+        "--platform", LINUX[name], "--build-arg", f"WHEEL={wheel.name}",
+        *(part for key, value in labels.items()
+          for part in ("--label", f"org.opencontainers.image.{key}={value}")),
+        "-t", tag, "-f", ROOT / "Dockerfile", wheel.parent)
+    run("docker", "run", "--rm", "--platform", LINUX[name], tag, "--help",
+        stdout=subprocess.DEVNULL)
+    run("docker", "run", "--rm", "--platform", LINUX[name],
+        "-v", f"{ROOT / 'scripts'}:/scripts:ro", "--entrypoint", "sh", tag, "-c",
+        "mkdir .pg && python /scripts/release.py smoke /usr/local/bin/pg")
+
+
+def image_ids(version: str) -> dict[str, str]:
+    return {tag: output("docker", "image", "inspect", tag, "--format", "{{.Id}}")
+            for tag in (image_tag(version, name) for name in LINUX)}
+
+
+def published_image(version: str) -> dict:
+    """The image index as someone who is not logged in sees it."""
+    path = IMAGE.removeprefix("ghcr.io/")
+    try:
+        with urllib.request.urlopen(
+                f"https://ghcr.io/token?scope=repository:{path}:pull", timeout=30) as response:
+            token = json.load(response)["token"]
+        request = urllib.request.Request(f"https://ghcr.io/v2/{path}/manifests/{version}", headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.oci.image.index.v1+json, "
+                      "application/vnd.docker.distribution.manifest.list.v2+json"})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        sys.exit(f"{IMAGE}:{version} cannot be pulled without logging in (HTTP {error.code}). "
+                 "If it was pushed, the package is private: see RELEASING.md, Verify.")
+
+
+def verify_image(version: str) -> None:
+    platforms = {"{os}/{architecture}".format(**manifest["platform"])
+                 for manifest in published_image(version)["manifests"]}
+    if platforms != set(LINUX.values()):
+        sys.exit(f"{IMAGE}:{version} has the wrong platforms: {sorted(platforms)}")
+    for name in LINUX:
+        run("docker", "run", "--rm", "--pull", "always", "--quiet", "--platform", LINUX[name],
+            f"{IMAGE}:{version}", "--help", stdout=subprocess.DEVNULL)
+
+
 def run_tests(source: Path, work: Path) -> None:
     run(sys.executable, "-m", "venv", work / "test-venv")
     python = work / "test-venv/bin/python"
@@ -219,12 +282,14 @@ def build() -> None:
         with ThreadPoolExecutor() as pool:
             jobs = [pool.submit(run_tests, work / "test-source", work),
                     pool.submit(freeze, wheel, archives[MAC]),
-                    *(pool.submit(freeze_linux, name, wheel, archives[name]) for name in LINUX)]
+                    *(pool.submit(freeze_linux, name, wheel, archives[name]) for name in LINUX),
+                    *(pool.submit(build_image, name, wheel, version, commit) for name in LINUX)]
         for job in jobs:
             job.result()
     (target / "SHA256SUMS").write_text("".join(
         f"{hashlib.sha256((target / name).read_bytes()).hexdigest()}  {name}\n"
         for name in asset_names(version)))
+    (target / "IMAGES.json").write_text(json.dumps(image_ids(version), indent=2) + "\n")
     (target / "COMMIT").write_text(commit + "\n")
     print(f"Built and tested v{version} from {commit[:7]} in {target}")
 
@@ -245,6 +310,19 @@ def publish(notes: Path) -> None:
     if not (folder / "COMMIT").exists() or (folder / "COMMIT").read_text().strip() != commit:
         sys.exit(f"{folder} was not built from HEAD; run build first")
     check_sums(folder, version)
+    if image_ids(version) != json.loads((folder / "IMAGES.json").read_text()):
+        sys.exit("The local images are not the ones build tested; run build again")
+
+    releases = json.loads(output("gh", "release", "list", "-R", REPO, "--limit", "1000",
+                                 "--json", "tagName,isDraft"))
+    existing = next((release for release in releases if release["tagName"] == tag), None)
+    if existing and not existing["isDraft"]:
+        sys.exit(f"{tag} is already published")
+
+    # Before the git tag, so a missing registry login stops the release with nothing announced.
+    images = [image_tag(version, name) for name in LINUX]
+    for image in images:
+        run("docker", "push", "--quiet", image)
 
     if not output("git", "tag", "--list", tag):
         run("git", "tag", tag, commit, cwd=ROOT)
@@ -252,18 +330,15 @@ def publish(notes: Path) -> None:
         sys.exit(f"{tag} already points at another commit")
     run("git", "push", "origin", f"refs/tags/{tag}", cwd=ROOT)
 
-    releases = json.loads(output("gh", "release", "list", "-R", REPO, "--limit", "1000",
-                                 "--json", "tagName,isDraft"))
-    existing = next((release for release in releases if release["tagName"] == tag), None)
-    if existing and not existing["isDraft"]:
-        sys.exit(f"{tag} is already published")
     if existing is None:
-        body = changes + "\n" + INSTALL_NOTES.format(v=version, repo=REPO)
+        body = changes + "\n" + INSTALL_NOTES.format(v=version, repo=REPO, image=IMAGE)
         run("gh", "release", "create", tag, "-R", REPO, "--draft", "--verify-tag",
             "--title", tag, "--notes-file", "-", input=body, text=True)
     # Uploaded to a draft, so nobody sees a release with files missing.
     run("gh", "release", "upload", tag, "-R", REPO, "--clobber",
         *(folder / name for name in (*asset_names(version), "SHA256SUMS")))
+    run("docker", "buildx", "imagetools", "create",
+        "-t", f"{IMAGE}:{version}", "-t", f"{IMAGE}:latest", *images)
     run("gh", "release", "edit", tag, "-R", REPO, "--draft=false")
 
 
@@ -276,6 +351,11 @@ def verify(version: str) -> None:
             tar.extractall(folder, filter="data")
         run(folder / "pg", "--help", stdout=subprocess.DEVNULL)
     print(f"v{version} is available: four assets match SHA256SUMS and the macOS binary runs")
+    if tuple(map(int, version.split("."))) <= LAST_VERSION_WITHOUT_IMAGE:
+        print(f"v{version} predates the container image")
+        return
+    verify_image(version)
+    print(f"{IMAGE}:{version} is public and runs on {' and '.join(LINUX.values())}")
 
 
 def main() -> None:
@@ -292,6 +372,8 @@ def main() -> None:
     command = commands.add_parser("freeze", help="used by build, for one platform")
     command.add_argument("wheel", type=Path)
     command.add_argument("archive", type=Path)
+    command = commands.add_parser("smoke", help="used by build, inside the container image")
+    command.add_argument("binary", type=Path)
     options = vars(parser.parse_args())
     globals()[options.pop("command")](**options)
 
