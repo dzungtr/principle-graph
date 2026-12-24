@@ -9,7 +9,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 
 import anyio
@@ -257,19 +257,27 @@ def _status(port, **headers):
     return status
 
 
-@pytest.fixture
-def live_port():
-    listener = serve.bind(0)
+@contextmanager
+def _serving(host):
+    listener = serve.bind(0, host)
     http_server = serve.http_server(_server(_Driver()), listener)
     thread = threading.Thread(target=http_server.run, kwargs={"sockets": [listener]})
     thread.start()
     deadline = time.monotonic() + 10
     while not http_server.started and time.monotonic() < deadline:
         time.sleep(0.01)
-    yield listener.getsockname()[1]
-    http_server.should_exit = True
-    thread.join(10)
-    listener.close()
+    try:
+        yield listener.getsockname()[1]
+    finally:
+        http_server.should_exit = True
+        thread.join(10)
+        listener.close()
+
+
+@pytest.fixture
+def live_port():
+    with _serving("127.0.0.1") as port:
+        yield port
 
 
 def test_serves_the_tools_at_mcp_over_http(live_port):
@@ -285,9 +293,39 @@ def test_foreign_host_and_origin_are_refused(live_port):
     assert _status(live_port, Origin="http://evil.example") == 403
 
 
-def test_binds_loopback_only():
+def test_binds_loopback_by_default():
     with serve.bind(0) as listener:
         assert listener.getsockname()[0] == "127.0.0.1"
+        assert serve.is_loopback(listener)
+
+
+def _api_status(port, **headers):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    connection.request("POST", "/api/get_provenance", json.dumps({"source_id": "doc"}),
+                       {"Content-Type": "application/json", **headers})
+    status = connection.getresponse().status
+    connection.close()
+    return status
+
+
+@pytest.mark.parametrize("status", [_status, _api_status])
+def test_off_loopback_any_host_name_works_but_foreign_origins_are_refused(status):
+    with _serving("0.0.0.0") as port:
+        accepted = status(port)
+
+        assert accepted not in (403, 421)
+        assert status(port, Host="graph.internal:8420") == accepted
+        assert status(port, Origin="http://localhost:3000") == accepted
+        # DNS rebinding: a web page whose own name was pointed at this server.
+        assert status(port, Host="evil.example", Origin="http://evil.example") == 403
+        for origin in ("null", "http://localhost.evil.example", "http://["):
+            assert status(port, Origin=origin) == 403
+
+
+def test_the_url_of_an_ipv6_listener_is_bracketed():
+    with serve.bind(0, "::1") as listener:
+        assert serve.url(listener) == f"http://[::1]:{listener.getsockname()[1]}/mcp"
+        assert serve.is_loopback(listener)
 
 
 @pytest.mark.parametrize("address", ["127.0.0.1", "0.0.0.0"])
@@ -303,6 +341,30 @@ def test_port_in_use_exits_non_zero_naming_the_port(address):
     assert code == 1
     assert str(port) in err.getvalue()
     assert out.getvalue() == ""
+
+
+@pytest.mark.parametrize(("arguments", "address", "warned"), [
+    ([], "127.0.0.1", False), (["--host", "0.0.0.0"], "0.0.0.0", True)])
+def test_serve_warns_only_when_others_can_reach_it(monkeypatch, tmp_path, arguments, address, warned):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(serve, "run", lambda _settings, listener: listener.close())
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        code = main(["serve", "--port", "0", *arguments])
+
+    assert code == 0
+    assert f"http://{address}:" in out.getvalue()
+    assert ("no authentication" in err.getvalue()) is warned
+
+
+# An empty value is what an unset shell variable gives; it must not open every address.
+@pytest.mark.parametrize("host", ["", "no-such-host.invalid", "192.0.2.1"])
+def test_a_host_that_cannot_be_bound_exits_non_zero(host):
+    err = io.StringIO()
+    with redirect_stdout(io.StringIO()), redirect_stderr(err):
+        assert main(["serve", "--port", "0", "--host", host]) == 1
+
+    assert "Cannot serve" in err.getvalue()
 
 
 def test_serve_prints_url_and_absolute_paths_until_interrupted(monkeypatch, tmp_path):
@@ -326,10 +388,9 @@ def test_serve_prints_url_and_absolute_paths_until_interrupted(monkeypatch, tmp_
     assert str(tmp_path.resolve() / ".pg" / "relation-registry.yaml") in text
 
 
-@pytest.mark.parametrize("arguments", [["--host", "0.0.0.0"], ["--port", "65536"]])
-def test_serve_refuses_a_host_option_and_an_impossible_port(arguments):
+def test_serve_refuses_an_impossible_port():
     with redirect_stderr(io.StringIO()), pytest.raises(SystemExit) as exit_info:
-        main(["serve", *arguments])
+        main(["serve", "--port", "65536"])
 
     assert exit_info.value.code == 2
 
