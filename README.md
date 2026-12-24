@@ -307,10 +307,11 @@ and returns `None`, the semantic resolution layer is skipped, and the alias and
 structural layers still run. Entities ingested without embeddings can be
 re-embedded later once the service is back.
 
-## Serve over MCP (`pg serve`)
+## Serve over MCP and HTTP (`pg serve`)
 
 `pg serve` runs an MCP server over Streamable HTTP, so agents can use the graph
-without calling the CLI. Start Neo4j and apply the schema first (see
+without calling the CLI. The same tools are also a plain
+[HTTP API](#http-api) for other applications. Start Neo4j and apply the schema first (see
 [Start Neo4j](#start-neo4j)), export the environment variables below, then run it
 in the foreground from the folder whose `.pg/` you want to use:
 
@@ -319,7 +320,7 @@ pg serve                # http://127.0.0.1:8420/mcp
 pg serve --port 9000    # if 8420 is taken
 ```
 
-Startup prints the URL and the absolute paths of the rejected log and the working
+Startup prints both URLs and the absolute paths of the rejected log and the working
 relation registry. Stop it with Ctrl-C. The server starts even when Neo4j, Ollama
 or the model gateway is down.
 
@@ -344,6 +345,37 @@ claude mcp add --transport http principle-graph http://127.0.0.1:8420/mcp
 `get_provenance` and `fact_check` are paged: call again with `offset=next_offset`
 until `next_offset` is null. Admin commands such as `init` and `reset` are only in
 the CLI.
+
+### HTTP API
+
+Applications on this machine can call every tool above without an MCP client:
+`POST /api/<tool>`, on the same port, with a JSON object of the tool's parameters.
+Defaults and limits are the same, and an empty body means `{}`.
+
+```sh
+curl http://127.0.0.1:8420/api/search_entities \
+  -H 'Content-Type: application/json' \
+  -d '{"term": "interest rates", "top_k": 3}'
+```
+
+A `200` response is the JSON object the MCP tool returns. A failure is
+`{"error": "<message>"}`:
+
+| Status | Meaning |
+| --- | --- |
+| `400` | Malformed JSON, not a JSON object, invalid arguments, or a `Content-Type` other than `application/json` |
+| `403`, `421` | `Origin` or `Host` is not this machine |
+| `404` | Unknown tool, or `get_entity` found no such entity |
+| `413` | Body over 4 MiB |
+| `500` | A backend or the tool failed |
+
+- A call blocks until it is done and reports no progress. `ingest` and `fact_check`
+  can take many minutes, and an ingest may first wait for another, so set a long
+  client timeout.
+- Disconnecting cancels the call at its next step. An ingest that has not reached
+  the commit stage writes nothing to the graph.
+- A client that times out cannot tell whether the commit happened. Check with
+  `get_provenance` before you retry, and retry with the same `source_id`.
 
 ### `ingest` commits immediately
 

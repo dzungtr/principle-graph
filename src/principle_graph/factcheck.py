@@ -15,7 +15,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Callable, Protocol, Sequence
 
-from .ledger import LedgerRow, canonical_source_id
+from .ledger import InvalidArgument, LedgerRow, canonical_source_id
 from .paging import page
 
 VERDICTS = ("support", "refute", "unclear")
@@ -152,11 +152,11 @@ def check_scope(
     With ``limit=None`` every row is checked, in the store's order, and
     ``offset`` is ignored; otherwise only one ``paging.page`` of them.
     ``on_progress(stage, done, total)`` fires before each claim and once before
-    the save; if it raises, nothing is appended. Raises ``ValueError`` before
+    the save; if it raises, nothing is appended. Raises ``InvalidArgument`` before
     touching the store unless exactly one of ``domain`` / ``source_id`` is given.
     """
     if (domain is None) == (source_id is None):
-        raise ValueError("provide exactly one of domain or source_id")
+        raise InvalidArgument("provide exactly one of domain or source_id")
     if source_id is not None:
         source_id = canonical_source_id(source_id)
         rows = store.provenance_for_source(source_id)

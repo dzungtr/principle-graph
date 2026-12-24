@@ -1,39 +1,54 @@
-"""The MCP server behind ``pg serve`` (ADR-0009): the only module that imports ``mcp``.
+"""The server behind ``pg serve``: MCP (ADR-0009) and a plain HTTP API (ADR-0011).
 
-Binds the loopback address only and has no authentication, so the SDK's Host and
-Origin checks must stay on. Never prints.
+The only module that imports ``mcp``. Binds the loopback address only and has no
+authentication, so the Host and Origin checks must stay on for both. Never prints.
 """
 from __future__ import annotations
 
 import itertools
+import logging
 import socket
 import unicodedata
 import urllib.parse
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Annotated, Any, Literal, TypeVar
 
 import anyio
+import pydantic_core
 import uvicorn
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
+from mcp.server.transport_security import (
+    DEFAULT_MAX_REQUEST_BODY_SIZE,
+    TransportSecurityMiddleware,
+    TransportSecuritySettings,
+)
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
+from starlette.requests import ClientDisconnect, Request
+from starlette.responses import Response
 
 from . import runtime
 from .config import Settings
 from .factcheck import VerdictLLM, VerdictReceipt, WebSearch, check_scope
 from .ingest import IngestOutcome
-from .ledger import canonical_source_id
+from .ledger import InvalidArgument, canonical_source_id
 from .neo4j import Neo4jLedger
 from .paging import page
 from .queries import EmbedderUnavailable, EntityNotFound, GraphQueries
 
 HOST = "127.0.0.1"
 PATH = "/mcp"
+API_PATH = "/api/{method}"
+LOCAL_ONLY = TransportSecuritySettings(
+    allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*"],
+    allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"])
+
+_logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -397,6 +412,109 @@ async def run_long(ctx: Context, work: Callable[[OnProgress], T], *,
     return result
 
 
+class _SessionlessContext(Context):
+    """The context of a call with no MCP client: nobody receives its progress."""
+
+    async def report_progress(self, progress: float, total: float | None = None,
+                              message: str | None = None) -> None:
+        return None
+
+
+def _json(content: Any, status: int = 200) -> Response:
+    return Response(pydantic_core.to_json(content, inf_nan_mode="null"), status,
+                    media_type="application/json")
+
+
+def _error(message: str, status: int) -> Response:
+    return _json({"error": message}, status)
+
+
+def _error_status(error: ToolError) -> int:
+    """The status for a failed call.
+
+    The SDK wraps what a tool raises: ``error.__cause__`` is the tool's own
+    ``ToolError``, whose cause is the original exception. Only arguments that
+    fail the input schema put a ``ValidationError`` directly under ``error``.
+    """
+    if isinstance(error, UnexpectedToolError):
+        return 500
+    if isinstance(error.__cause__, ValidationError):
+        return 400
+    reason = error.__cause__ and error.__cause__.__cause__
+    if isinstance(reason, InvalidArgument):
+        return 400
+    return 404 if isinstance(reason, EntityNotFound) else 500
+
+
+async def _read_body(request: Request) -> bytes | None:
+    """The request body, or None when it is over the size limit of ``/mcp``."""
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > DEFAULT_MAX_REQUEST_BODY_SIZE:
+            return None
+    return bytes(body)
+
+
+async def _while_connected(request: Request,
+                           call: Callable[[], Awaitable[Response]]) -> Response:
+    """Await ``call()``, cancelling it if the client disconnects."""
+    response = Response(status_code=499)
+
+    async def run() -> None:
+        nonlocal response
+        response = await call()
+        tasks.cancel_scope.cancel()
+
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(run)
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+        tasks.cancel_scope.cancel()
+    return response
+
+
+def add_api(server: MCPServer) -> None:
+    """Serve every tool of ``server`` as ``POST /api/<tool name>``."""
+    security = TransportSecurityMiddleware(LOCAL_ONLY)
+
+    async def call_tool(method: str, arguments: dict[str, Any]) -> Response:
+        try:
+            result = await server.call_tool(
+                method, arguments, _SessionlessContext(mcp_server=server))
+            return _json(result.structured_content)
+        except Exception as error:
+            expected = isinstance(error, ToolError)
+            if not expected or isinstance(error, UnexpectedToolError):
+                _logger.exception("Tool %r raised an unexpected exception", method)
+            if not expected:
+                return _error(f"Error executing tool {method}", 500)
+            return _error(str(error), _error_status(error))
+
+    # The SDK applies its Host, Origin and body-size checks to its own route only.
+    @server.custom_route(API_PATH, methods=["POST"])
+    async def api(request: Request) -> Response:
+        refusal = await security.validate_request(request, is_post=True)
+        if refusal is not None:
+            return _error(bytes(refusal.body).decode(), refusal.status_code)
+        method = request.path_params["method"]
+        if method not in {tool.name for tool in await server.list_tools()}:
+            return _error(f"Unknown tool: {method}", 404)
+        try:
+            body = await _read_body(request)
+        except ClientDisconnect:
+            return Response(status_code=499)
+        if body is None:
+            return _error("Request body too large", 413)
+        try:
+            arguments = pydantic_core.from_json(body or b"{}")
+        except ValueError as error:
+            return _error(f"Malformed JSON: {error}", 400)
+        if not isinstance(arguments, dict):
+            return _error("The request body must be a JSON object", 400)
+        return await _while_connected(request, lambda: call_tool(method, arguments))
+
+
 def bind(port: int) -> socket.socket:
     """A listening loopback socket; raises ``OSError`` when the port is taken."""
     # BSD lets a loopback bind shadow a wildcard listener, so ask before binding.
@@ -415,14 +533,15 @@ def bind(port: int) -> socket.socket:
     return listener
 
 
-def url(listener: socket.socket) -> str:
-    return f"http://{HOST}:{listener.getsockname()[1]}{PATH}"
+def url(listener: socket.socket, path: str = PATH) -> str:
+    return f"http://{HOST}:{listener.getsockname()[1]}{path}"
 
 
 def http_server(server: MCPServer, listener: socket.socket) -> uvicorn.Server:
-    """Streamable HTTP for ``server``; run it with ``run(sockets=[listener])``."""
-    # A loopback ``host`` is what switches the SDK's Host and Origin checks on.
-    app = server.streamable_http_app(streamable_http_path=PATH, host=HOST)
+    """MCP and the HTTP API for ``server``; run it with ``run(sockets=[listener])``."""
+    add_api(server)
+    app = server.streamable_http_app(
+        streamable_http_path=PATH, host=HOST, transport_security=LOCAL_ONLY)
     return uvicorn.Server(uvicorn.Config(app, log_level="info", timeout_graceful_shutdown=5))
 
 
