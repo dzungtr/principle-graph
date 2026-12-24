@@ -30,7 +30,7 @@ let
 in
 python312Packages.buildPythonApplication rec {
   pname = "principle-graph";
-  version = "0.2.0";
+  version = "0.2.1";
   pyproject = true;
   src = ./..;
   build-system = [ python312Packages.setuptools ];
