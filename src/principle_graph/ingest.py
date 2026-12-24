@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from .extraction_contract import Chunk, chunk_markdown
-from .ledger import checked_source_id, resolve_repeat_mode
+from .ledger import InvalidArgument, checked_source_id, resolve_repeat_mode
 from .orchestrator import IngestOrchestrator, IngestResult, OnProgress
 
 # Keeps one outcome under an MCP client's output limit.
@@ -69,11 +69,11 @@ class IngestOutcome:
 
 
 def load_content(content: str, source_id: str) -> tuple[list[Chunk], str]:
-    """Chunk Markdown or plain text; raises ``ValueError`` on unusable input."""
+    """Chunk Markdown or plain text; raises ``InvalidArgument`` on unusable input."""
     source_id = checked_source_id(source_id)
     chunks = chunk_markdown(content, source_id)
     if not chunks:
-        raise ValueError("content is empty")
+        raise InvalidArgument("content is empty")
     return chunks, source_id
 
 

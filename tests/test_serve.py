@@ -321,6 +321,7 @@ def test_serve_prints_url_and_absolute_paths_until_interrupted(monkeypatch, tmp_
     text = out.getvalue()
     assert code == 0
     assert "http://127.0.0.1:" in text and "/mcp" in text
+    assert "/api/<method>" in text
     assert str(tmp_path.resolve() / ".pg" / "rejected.jsonl") in text
     assert str(tmp_path.resolve() / ".pg" / "relation-registry.yaml") in text
 

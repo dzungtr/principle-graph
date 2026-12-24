@@ -711,7 +711,7 @@ def _port(value: str) -> int:
 
 
 def serve_command(settings: Settings, port: int) -> int:
-    """Run the MCP server on the loopback address until interrupted."""
+    """Run the MCP and HTTP API server on the loopback address until interrupted."""
     from . import serve  # loads the MCP SDK, which no other command needs
 
     try:
@@ -720,6 +720,7 @@ def serve_command(settings: Settings, port: int) -> int:
         print(f"Cannot serve on port {port}: {error}", file=sys.stderr)
         return 1
     print(f"Serving MCP at {serve.url(listener)}")
+    print(f"HTTP API: POST {serve.url(listener, '/api/<method>')}")
     print(f"Rejected log: {Path(settings.rejected_log_path).resolve()}")
     print(f"Working registry: {default_working_registry_path().resolve()}", flush=True)
     try:
@@ -1008,10 +1009,11 @@ def build_parser() -> argparse.ArgumentParser:
     install.set_defaults(handler=lambda args: install_skills_command(args.yes))
     server = subparsers.add_parser(
         "serve",
-        help="run the MCP server on 127.0.0.1",
+        help="run the MCP and HTTP API server on 127.0.0.1",
         description=(
-            "Serve the graph's read tools to agents over MCP (Streamable HTTP) "
-            "at http://127.0.0.1:<port>/mcp. Loopback only, no authentication."
+            "Serve the graph's tools, including ingest and fact_check, over MCP "
+            "(Streamable HTTP) at http://127.0.0.1:<port>/mcp and as plain JSON at "
+            "POST http://127.0.0.1:<port>/api/<tool>. Loopback only, no authentication."
         ),
     )
     server.add_argument("--port", type=_port, default=8420)

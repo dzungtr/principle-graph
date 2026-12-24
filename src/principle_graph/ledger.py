@@ -19,6 +19,10 @@ _COLON_PREFIX = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _UNSUPPORTED_CATEGORIES = frozenset({"Cc", "Cs", "Zl", "Zp"})
 
 
+class InvalidArgument(ValueError):
+    """A caller's argument was refused before any work started."""
+
+
 def _is_source_id(value: str) -> bool:
     return bool(value.strip()) and ":" not in value and not any(
         unicodedata.category(char) in _UNSUPPORTED_CATEGORIES for char in value)
@@ -30,10 +34,10 @@ def canonical_source_id(value: str) -> str:
 
 
 def checked_source_id(value: str) -> str:
-    """The stored form of a caller-supplied source id; raises ``ValueError``."""
+    """The stored form of a caller-supplied source id; raises ``InvalidArgument``."""
     source_id = canonical_source_id(value)
     if not _is_source_id(source_id):
-        raise ValueError(
+        raise InvalidArgument(
             f"unusable source id {value!r}: it must not be blank or contain "
             "':' or control characters")
     return source_id
