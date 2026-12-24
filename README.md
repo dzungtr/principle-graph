@@ -34,9 +34,16 @@ docker run --rm --network host --env-file .env \
 it, point `NEO4J_URI`, `MODEL_GATEWAY_URL` and `OLLAMA_BASE_URL` at addresses the container
 can reach.
 
-`pg serve` listens on `127.0.0.1` inside the container, so publishing its port with `-p`
-does not work. Use `--network host`, or call it from a container that shares its network,
-such as one in the same Kubernetes pod.
+To run `pg serve` in a container, make it listen on every address inside the container and
+publish the port on this machine only (`--host` needs a release after 0.2.0):
+
+```sh
+docker run --rm --env-file .env -v pg_data:/data -p 127.0.0.1:8420:8420 \
+  ghcr.io/dzungtr/principle-graph:latest serve --host 0.0.0.0
+```
+
+Keep the `127.0.0.1:` in `-p`: without it, Docker publishes the port to your whole network,
+and the server has [no authentication](#access).
 
 ## Start Neo4j
 
@@ -336,6 +343,7 @@ in the foreground from the folder whose `.pg/` you want to use:
 ```sh
 pg serve                # http://127.0.0.1:8420/mcp
 pg serve --port 9000    # if 8420 is taken
+pg serve --host 0.0.0.0 # reachable from other machines; read "Access" first
 ```
 
 Startup prints both URLs and the absolute paths of the rejected log and the working
@@ -413,11 +421,19 @@ deletes the whole graph.
 - The returned lists and `committed_*` counts describe the proposed delta, not a
   diff of the graph.
 
-### Local use only
+### Access
 
-The server binds `127.0.0.1` and has **no authentication**: any process on this
-machine can read the graph, write to it and spend model credit. There is no
-option to bind another address. Do not expose the port through a proxy or tunnel.
+The server has **no authentication**: whoever can reach it can read the graph, write to it
+and spend model credit, and an ingest cannot be undone. By default it binds `127.0.0.1`, so
+that is any process on this machine.
+
+`--host` binds another address, such as `0.0.0.0` for every IPv4 address. The server then
+prints a warning. Use it only where something else decides who can connect, such as a
+container port published on `127.0.0.1`, a Kubernetes NetworkPolicy, or a firewall. Never
+expose the port to the internet.
+
+Requests from web pages on other sites are refused at every address. On `127.0.0.1` the
+`Host` header must also name this machine.
 
 ### Working folder
 

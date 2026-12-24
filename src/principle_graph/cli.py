@@ -710,19 +710,23 @@ def _port(value: str) -> int:
     return port
 
 
-def serve_command(settings: Settings, port: int) -> int:
-    """Run the MCP and HTTP API server on the loopback address until interrupted."""
+def serve_command(settings: Settings, port: int, host: str) -> int:
+    """Run the MCP and HTTP API server on ``host`` until interrupted."""
     from . import serve  # loads the MCP SDK, which no other command needs
 
     try:
-        listener = serve.bind(port)
+        listener = serve.bind(port, host)
     except OSError as error:
-        print(f"Cannot serve on port {port}: {error}", file=sys.stderr)
+        print(f"Cannot serve on {host} port {port}: {error}", file=sys.stderr)
         return 1
     print(f"Serving MCP at {serve.url(listener)}")
     print(f"HTTP API: POST {serve.url(listener, '/api/<method>')}")
     print(f"Rejected log: {Path(settings.rejected_log_path).resolve()}")
     print(f"Working registry: {default_working_registry_path().resolve()}", flush=True)
+    if not serve.is_loopback(listener):
+        print("Warning: this address is reachable from outside this machine or container, and "
+              "there is no authentication. Anyone who can reach it can read the graph and "
+              "write to it, and an ingest cannot be undone.", file=sys.stderr, flush=True)
     try:
         serve.run(settings, listener)
     except KeyboardInterrupt:
@@ -1009,15 +1013,20 @@ def build_parser() -> argparse.ArgumentParser:
     install.set_defaults(handler=lambda args: install_skills_command(args.yes))
     server = subparsers.add_parser(
         "serve",
-        help="run the MCP and HTTP API server on 127.0.0.1",
+        help="run the MCP and HTTP API server",
         description=(
             "Serve the graph's tools, including ingest and fact_check, over MCP "
-            "(Streamable HTTP) at http://127.0.0.1:<port>/mcp and as plain JSON at "
-            "POST http://127.0.0.1:<port>/api/<tool>. Loopback only, no authentication."
+            "(Streamable HTTP) at http://<host>:<port>/mcp and as plain JSON at "
+            "POST http://<host>:<port>/api/<tool>. There is no authentication."
         ),
     )
-    server.add_argument("--port", type=_port, default=8420)
-    server.set_defaults(handler=lambda args: serve_command(Settings.from_env(), args.port))
+    server.add_argument("--host", default="127.0.0.1",
+                        help="address to listen on (default: %(default)s, this machine only); "
+                             "any other address lets whoever can reach it write to the graph")
+    server.add_argument("--port", type=_port, default=8420,
+                        help="port to listen on (default: %(default)s)")
+    server.set_defaults(handler=lambda args: serve_command(
+        Settings.from_env(), args.port, args.host))
     for sub in (check, init, query, ingest, migrate, backfill, provenance,
                 backfill_entity, normalize, factcheck, reset, entity):
         handler = sub._defaults.get("handler")

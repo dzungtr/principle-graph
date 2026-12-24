@@ -62,8 +62,9 @@ nix run github:{repo}/v{v} -- --help
 ### Container (linux/amd64 and linux/arm64)
 ```sh
 docker run --rm {image}:{v} --help
+# the server, reachable from this machine only; it has no authentication
+docker run --rm --env-file .env -v pg_data:/data -p 127.0.0.1:8420:8420 {image}:{v} serve --host 0.0.0.0
 ```
-`pg serve` listens on loopback inside the container, so `-p` cannot reach it: use `--network host`, or call it from a container in the same pod.
 """
 
 

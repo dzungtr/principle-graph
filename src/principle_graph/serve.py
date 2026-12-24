@@ -1,10 +1,12 @@
 """The server behind ``pg serve``: MCP (ADR-0009) and a plain HTTP API (ADR-0011).
 
-The only module that imports ``mcp``. Binds the loopback address only and has no
-authentication, so the Host and Origin checks must stay on for both. Never prints.
+The only module that imports ``mcp``. Has no authentication: it binds the loopback address
+unless told otherwise (ADR-0012), and the Origin check must stay on for every address.
+Never prints.
 """
 from __future__ import annotations
 
+import ipaddress
 import itertools
 import logging
 import socket
@@ -29,8 +31,10 @@ from mcp.server.transport_security import (
 )
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field, ValidationError
+from starlette.datastructures import Headers
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from . import runtime
 from .config import Settings
@@ -47,6 +51,9 @@ API_PATH = "/api/{method}"
 LOCAL_ONLY = TransportSecuritySettings(
     allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*"],
     allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"])
+# Off loopback, where clients use host names this process cannot know. The SDK turns its Host
+# and Origin checks off together before mcp 2.4, so _refuse_foreign_origins does the second.
+ANY_HOST = TransportSecuritySettings(enable_dns_rebinding_protection=False)
 
 _logger = logging.getLogger(__name__)
 
@@ -474,9 +481,9 @@ async def _while_connected(request: Request,
     return response
 
 
-def add_api(server: MCPServer) -> None:
+def add_api(server: MCPServer, security_settings: TransportSecuritySettings) -> None:
     """Serve every tool of ``server`` as ``POST /api/<tool name>``."""
-    security = TransportSecurityMiddleware(LOCAL_ONLY)
+    security = TransportSecurityMiddleware(security_settings)
 
     async def call_tool(method: str, arguments: dict[str, Any]) -> Response:
         try:
@@ -515,17 +522,21 @@ def add_api(server: MCPServer) -> None:
         return await _while_connected(request, lambda: call_tool(method, arguments))
 
 
-def bind(port: int) -> socket.socket:
-    """A listening loopback socket; raises ``OSError`` when the port is taken."""
+def bind(port: int, host: str = HOST) -> socket.socket:
+    """A listening socket on ``host``; raises ``OSError`` when it cannot be bound."""
+    if not host:
+        raise OSError("the host is empty")
+    family, _, _, _, address = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)[0]
     # BSD lets a loopback bind shadow a wildcard listener, so ask before binding.
     if port:
-        with socket.socket() as probe:
-            if probe.connect_ex((HOST, port)) == 0:
+        with socket.socket(family) as probe:
+            probe.settimeout(1)
+            if probe.connect_ex(address) == 0:
                 raise OSError("address already in use")
-    listener = socket.socket()
+    listener = socket.socket(family)
     try:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        listener.bind((HOST, port))
+        listener.bind(address)
         listener.listen()
     except OSError:
         listener.close()
@@ -534,14 +545,43 @@ def bind(port: int) -> socket.socket:
 
 
 def url(listener: socket.socket, path: str = PATH) -> str:
-    return f"http://{HOST}:{listener.getsockname()[1]}{path}"
+    host, port = listener.getsockname()[:2]
+    return f"http://{f'[{host}]' if ':' in host else host}:{port}{path}"
+
+
+def is_loopback(listener: socket.socket) -> bool:
+    return ipaddress.ip_address(listener.getsockname()[0].partition("%")[0]).is_loopback
+
+
+def _is_local_origin(origin: str) -> bool:
+    try:
+        parts = urllib.parse.urlsplit(origin)
+    except ValueError:
+        return False
+    return parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost", "::1")
+
+
+def _refuse_foreign_origins(app: ASGIApp) -> ASGIApp:
+    """Stop web pages of other sites: browsers send ``Origin`` with every POST."""
+    async def guarded(scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and not all(
+                map(_is_local_origin, Headers(scope=scope).getlist("origin"))):
+            app_or_refusal: ASGIApp = _error("Invalid Origin header", 403)
+        else:
+            app_or_refusal = app
+        await app_or_refusal(scope, receive, send)
+
+    return guarded
 
 
 def http_server(server: MCPServer, listener: socket.socket) -> uvicorn.Server:
     """MCP and the HTTP API for ``server``; run it with ``run(sockets=[listener])``."""
-    add_api(server)
-    app = server.streamable_http_app(
-        streamable_http_path=PATH, host=HOST, transport_security=LOCAL_ONLY)
+    local = is_loopback(listener)
+    security = LOCAL_ONLY if local else ANY_HOST
+    add_api(server, security)
+    app = server.streamable_http_app(streamable_http_path=PATH, transport_security=security)
+    if not local:
+        app = _refuse_foreign_origins(app)
     return uvicorn.Server(uvicorn.Config(app, log_level="info", timeout_graceful_shutdown=5))
 
 
